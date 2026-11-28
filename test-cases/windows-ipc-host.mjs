@@ -13,6 +13,40 @@ const server = createAuthenticatedRuntimeIpc({
     ...(callbackDid ? { callbackDid } : {}),
   }),
   sign: async intent => ({ fixtureSigned: true, intent }),
+  presentation: async (caller, frame) => {
+    if (frame?.schemaVersion !== '1' || typeof frame.requestId !== 'string') throw new Error('vp_profile_unsupported');
+    if (frame.operation === 'presentation.capabilities') {
+      return {
+        schemaVersion: '1', requestId: frame.requestId, decision: 'allow',
+        result: {
+          schemaVersion: '1', profiles: ['oan-vp-v1'], cryptosuites: ['oan-eddsa-jcs-2026'],
+          maxPresentationBytes: 196608, operations: ['presentation.verify'],
+        },
+      };
+    }
+    if (frame.operation !== 'presentation.verify') throw new Error('vp_profile_unsupported');
+    const input = frame.input;
+    const presentation = input?.presentation;
+    const context = presentation?.presentationContext;
+    if (!input || !presentation || !context || typeof input.presentationRequestId !== 'string') throw new Error('vp_malformed');
+    const receiptId = `receipt-${frame.requestId}`;
+    const result = {
+      schemaVersion: '1', decision: 'allow', receiptId,
+      requestId: input.presentationRequestId, holder: presentation.holder,
+      verifier: context.verifier, caller: caller.callerId, tenant: caller.tenantId ?? '',
+      sessionId: context.sessionId, operation: context.operation,
+      requestBindingDigest: context.requestBindingDigest,
+      presentation: { structure: 'valid', holderProof: 'valid', requestBinding: 'valid', replay: 'fresh' },
+      governance: { state: 'active', freshness: 'current' },
+      credentials: [{
+        type: 'AgentCredential', issuer: context.verifier, subject: presentation.holder,
+        signature: 'valid', status: 'active', issuerAuthorization: 'valid', claimsPolicy: 'satisfied',
+      }],
+      effectiveClaims: { subjectDid: presentation.holder, credentialTypes: ['AgentCredential'] },
+      expiresAt: '2099-01-01T00:00:00Z',
+    };
+    return { schemaVersion: '1', requestId: frame.requestId, decision: 'allow', receiptId, result };
+  },
 });
 await listenAuthenticatedRuntimeIpc(server, endpoint);
 process.stdout.write('READY\n');
