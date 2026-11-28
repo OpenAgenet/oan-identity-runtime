@@ -7,7 +7,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import type { RuntimeToolHost } from './host.js';
 import { RuntimeError } from '../errors.js';
 export async function serveMcp(host:RuntimeToolHost){
-  const server=new Server({name:'oan-identity-runtime',version:'0.1.0'},{capabilities:{tools:{}}});
+  const server=new Server({name:'oan-identity-runtime',version:'1.0.1'},{capabilities:{tools:{}}});
   server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:host.list()}));
   server.setRequestHandler(CallToolRequestSchema,async request=>{
     try{

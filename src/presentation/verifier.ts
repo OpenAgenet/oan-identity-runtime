@@ -131,7 +131,7 @@ export class PresentationVerifier {
       const result: OanPresentationVerificationResult = {
         schemaVersion: '1', decision: 'allow', errorCode: null,
         representation: 'json-ld-data-integrity', cryptosuite: proof.cryptosuite,
-        mediaType: 'application/vp', verifierVersion: this.deps.verifierVersion ?? 'oan-identity-runtime/0.1.0',
+        mediaType: 'application/vp', verifierVersion: this.deps.verifierVersion ?? 'oan-identity-runtime/1.0.1',
         caller: snapshot.context.caller.callerId, tenant: snapshot.context.caller.tenantId ?? '',
         holder: snapshot.presentation.holder, verifier: identity.did,
         requestId: snapshot.requestId, sessionId: snapshot.context.sessionId,
