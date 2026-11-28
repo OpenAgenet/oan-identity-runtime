@@ -61,6 +61,7 @@ export function createAuthenticatedRuntimeIpc(options: {
   tenantId?: string;
   verify: (input: { envelope: unknown; audience: string; requestId: string; payloadDigest: string; callbackDid?: string }) => Promise<unknown>;
   sign?: (intent: unknown) => Promise<unknown>;
+  presentation?: (caller: {callerId: string; tenantId?: string}, frame: unknown) => Promise<unknown>;
   socketMode?: number;
 }) {
   if (Buffer.byteLength(options.token) < 32 || !options.callerId) throw new Error('ipc_token_or_caller_invalid');
@@ -91,7 +92,20 @@ export function createAuthenticatedRuntimeIpc(options: {
           if (request.expectedTenantId === undefined) request.expectedTenantId = null;
           const supplied = Buffer.from(typeof request.bearer === 'string' ? request.bearer : '');
           const expected = Buffer.from(options.token);
-          if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected) || request.version !== 'oan-runtime-ipc-v1' || !['verify_request', 'verify_callback', 'sign_request'].includes(request.operation)) throw new Error('ipc_schema_invalid');
+          if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected) || request.version !== 'oan-runtime-ipc-v1' || !['verify_request', 'verify_callback', 'sign_request', 'presentation'].includes(request.operation)) throw new Error('ipc_schema_invalid');
+          if (request.operation === 'presentation') {
+            if (!options.presentation) {
+              socket.end(JSON.stringify({version:'oan-runtime-ipc-v1',callerId:options.callerId,tenantId:options.tenantId ?? null,code:'ipc_operation_unsupported'})+'\n'); return;
+            }
+            if (request.frame === undefined
+              || request.expectedCallerId !== options.callerId
+              || (request.expectedTenantId ?? null) !== (options.tenantId ?? null)) throw new Error('ipc_schema_invalid');
+            const result = await options.presentation(
+              { callerId: options.callerId, ...(options.tenantId ? { tenantId: options.tenantId } : {}) },
+              structuredClone(request.frame),
+            );
+            socket.end(JSON.stringify({ version:'oan-runtime-ipc-v1', callerId:options.callerId, tenantId:options.tenantId ?? null, presentation:result })+'\n'); return;
+          }
           if (request.operation === 'sign_request') {
             if (!options.sign || request.intent === undefined || request.expectedCallerId !== options.callerId || (request.expectedTenantId ?? null) !== (options.tenantId ?? null)) {
               // Keep the diagnostic bounded and secret-free. This is needed
@@ -118,7 +132,7 @@ export function createAuthenticatedRuntimeIpc(options: {
           socket.end(JSON.stringify({ version:'oan-runtime-ipc-v1', callerId:options.callerId, tenantId:options.tenantId ?? null, context: { ...(context as object), callerId: options.callerId, tenantId: options.tenantId ?? null, ...(request.callbackDid ? { callbackDid: request.callbackDid } : {}) }, inputDigest })+'\n');
         } catch (error) {
           const known = new Set(['ipc_schema_invalid', 'ipc_result_binding_mismatch', 'runtime_verification_failed', 'policy_denied', 'replay_detected', 'evidence_unknown_or_expired', 'registration_evidence_invalid', 'message_signature_invalid', 'payload_digest_mismatch']);
-          const code = error instanceof Error && known.has(error.message) ? error.message : 'runtime_verification_failed';
+          const code = error instanceof Error && (known.has(error.message) || /^vp_[a-z0-9_]+$/.test(error.message)) ? error.message : 'runtime_verification_failed';
           socket.end(JSON.stringify({version:'oan-runtime-ipc-v1',callerId:options.callerId,tenantId:options.tenantId ?? null,code})+'\n');
         }
       })();

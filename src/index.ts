@@ -47,3 +47,5 @@ export * from './host/request-context.js';
 export * from './host/registered-actor.js';
 export * from './tools/host.js';
 export * from './publication/workflow.js';
+export * from './credential-store/index.js';
+export * from './presentation/index.js';

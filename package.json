@@ -33,6 +33,7 @@
     "@a2a-js/sdk": "1.3.0",
     "@modelcontextprotocol/sdk": "1.32.1",
     "@openagenet/oan-sdk-ts": "file:../oan-sdk-ts",
+    "base58-universal": "^2.0.0",
     "jose": "^6.1.0"
   },
   "devDependencies": {

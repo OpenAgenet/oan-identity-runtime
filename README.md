@@ -158,3 +158,43 @@ and cannot override protocol digest/HTTP/tenant fields. Conflicting legacy
 `runId` values are rejected. With `requireHttpBinding`, an incomplete binding
 is rejected at signing as well as verification. These checks do not implement
 application business authorization.
+
+## Verifiable Presentation Runtime (step 2)
+
+The Runtime now implements the local OAN VP Profile v1 lifecycle between two
+identity runtimes: a verifier creates and signs a short-lived Presentation
+Request, a holder selects the smallest eligible set of complete credentials,
+the Key Provider signs the VP, and the verifier validates the holder proof,
+every embedded VC, request binding, credential status and holder relationship
+before atomically consuming the challenge and issuing a bound receipt.
+
+`SqlitePresentationStateStore` adds transactional, idempotent schema migration
+for encrypted credentials, signed requests, consumed challenges and verification
+receipts. Complete VC, request and receipt payloads are encrypted with
+AES-256-GCM; only minimum query and binding metadata remains indexed. Challenge
+consumption is durable across restarts and serialized so concurrent submissions
+cannot both succeed. Presentation IDs, presentation digests, challenge
+consumption and verification receipts commit in one transaction. Credentials
+are isolated by local identity reference, and critical plaintext indexes are
+cross-checked against their encrypted binding copies. A trusted
+`CredentialVerifier` port supplies issuer,
+signature and status evidence. Production Registrar, Root and Trust Indexer
+adapters are deliberately deferred to step 3, so governance is reported as
+`not_checked`, never inferred as active.
+
+The versioned presentation facade and the existing authenticated Runtime IPC
+expose capability negotiation, credential import and metadata listing, request
+creation/verification, VP creation/verification and receipt inspection. Caller
+and tenant identity always come from the protected host boundary. Receipts are
+bound to caller, tenant, identity, peer, session, protocol, purpose, operation
+and request digest and are not bearer tokens. Audit events contain only
+allowlisted metadata; complete credentials, VPs, proof values, challenges and
+private keys are not logged or returned as diagnostics. Request creation and VP
+verification also use bounded caller/tenant/peer/operation rate limiting, and
+the advertised VP size leaves room for the protected IPC envelope.
+
+This step does not enforce VP on external business traffic and does not change
+Gateway, Sidecar or OAN node services. Selective disclosure is also out of scope:
+the builder presents complete VCs and applies disclosure policy and explicit
+approval before signing. Existing handshake, request/response proof, streaming,
+vault and publication paths remain unchanged.
