@@ -84,7 +84,8 @@ export class PresentationBuilder {
       if (previousDigest === stored.digest) continue;
       credentialIds.set(credentialId, stored.digest);
       if (isInfrastructurePurpose(request.purpose)
-        && stored.type === 'OANInfrastructureAuthorizationCredential'
+        && ['OANInfrastructureAuthorizationCredential', 'OANVCIssuerAuthorizationCredential']
+          .includes(stored.type)
         && stored.subject !== identity.did) throw new RuntimeError('vp_holder_relationship_invalid');
       const presented = await prepareCredentialForPresentation(preserved, this.deps.representationAdapter);
       candidates.push({ stored, presented });

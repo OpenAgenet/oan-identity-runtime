@@ -65,7 +65,7 @@ export class OanTrustCredentialVerifier implements CredentialVerifier {
       this.indexerFreshness(),
       type.includes('OANResourceRegistrationCredential')
         ? this.registrationStatus(subject, issuer, id)
-        : type.includes('OANInfrastructureAuthorizationCredential')
+        : type.some(value => ['OANInfrastructureAuthorizationCredential', 'OANVCIssuerAuthorizationCredential'].includes(value))
           ? this.rootCredentialStatus(subject, id)
           : Promise.resolve({ status: cryptographic.status }),
       this.issuerAuthorization(issuer, type, issuedAt),
@@ -192,7 +192,8 @@ export class LocalRootTrustCredentialVerifier implements CredentialVerifier {
     context: { purpose: 'import' | 'presentation'; now: number },
   ): Promise<CredentialVerificationEvidence> {
     const cryptographic = await this.base.verify(credential, context);
-    if (cryptographic.type !== 'OANInfrastructureAuthorizationCredential') return cryptographic;
+    if (!['OANInfrastructureAuthorizationCredential', 'OANVCIssuerAuthorizationCredential']
+      .includes(cryptographic.type)) return cryptographic;
     if (!cryptographic.valid || cryptographic.signature !== 'valid'
       || cryptographic.issuer !== this.rootDid) return {
       ...cryptographic, valid: false, issuerAuthorization: 'invalid',
@@ -205,7 +206,11 @@ export class LocalRootTrustCredentialVerifier implements CredentialVerifier {
       credentialDigestInput: structuredClone(credential),
       now: context.now,
     });
-    const claims = validateInfrastructureClaims(local.claims, cryptographic.subject);
+    const claims = validateInfrastructureClaims(
+      local.claims,
+      cryptographic.subject,
+      cryptographic.type,
+    );
     const active = local.active && local.current;
     return {
       ...cryptographic,
@@ -225,18 +230,48 @@ export class LocalRootTrustCredentialVerifier implements CredentialVerifier {
 function validateInfrastructureClaims(
   claims: InfrastructureAdmissionClaims,
   subject: string,
+  credentialType: string,
 ): InfrastructureAdmissionClaims {
-  if (!claims || claims.subjectDid !== subject
-    || (claims.role !== undefined && !['registrar', 'discovery', 'vc-issuer'].includes(claims.role))
-    || (claims.authorizedDomains !== undefined
-      && (!Array.isArray(claims.authorizedDomains)
-        || claims.authorizedDomains.some(value => typeof value !== 'string' || !value)))
-    || (claims.authorizedCredentialTypes !== undefined
-      && (!Array.isArray(claims.authorizedCredentialTypes)
-        || claims.authorizedCredentialTypes.some(value => typeof value !== 'string' || !value)))) {
+  const issuerCredential = credentialType === 'OANVCIssuerAuthorizationCredential';
+  const domainsValid = Array.isArray(claims?.authorizedDomains)
+    && claims.authorizedDomains.every(value => typeof value === 'string' && value.length > 0)
+    && new Set(claims.authorizedDomains).size === claims.authorizedDomains.length;
+  const typesValid = Array.isArray(claims?.authorizedCredentialTypes)
+    && claims.authorizedCredentialTypes.length > 0
+    && claims.authorizedCredentialTypes.length <= 64
+    && claims.authorizedCredentialTypes.every((value, index) => typeof value === 'string'
+      && value === value.trim() && value.length <= 256
+      && (index === 0 || claims.authorizedCredentialTypes![index - 1] < value));
+  const commonValid = claims?.subjectDid === subject
+    && typeof claims.endpoint === 'string' && validHttpsUrl(claims.endpoint, false)
+    && typeof claims.didDocumentStableHash === 'string'
+    && /^sha256:[0-9a-f]{64}$/.test(claims.didDocumentStableHash);
+  const issuerValid = claims?.role === 'vc-issuer'
+    && typesValid
+    && typeof claims.credentialStatusEndpoint === 'string'
+    && validHttpsUrl(claims.credentialStatusEndpoint, true)
+    && typeof claims.governancePolicyHash === 'string'
+    && /^sha256:[0-9a-f]{64}$/.test(claims.governancePolicyHash)
+    && (claims.authorizedDomains === undefined || claims.authorizedDomains.length === 0);
+  const infrastructureValid = ['registrar', 'discovery'].includes(claims?.role ?? '')
+    && domainsValid
+    && claims.authorizedCredentialTypes === undefined
+    && claims.credentialStatusEndpoint === undefined
+    && claims.governancePolicyHash === undefined;
+  if (!commonValid || (issuerCredential ? !issuerValid : !infrastructureValid)) {
     throw new Error('vp_trust_adapter_invalid');
   }
   return structuredClone(claims);
+}
+
+function validHttpsUrl(value: string, canonical: boolean): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && Boolean(url.hostname) && !url.username && !url.password
+      && !url.search && !url.hash && (!canonical || url.toString() === value);
+  } catch {
+    return false;
+  }
 }
 
 function trustedBase(value:string, allowLoopbackHttp:boolean):URL { const url=new URL(value.endsWith('/')?value:`${value}/`);

@@ -128,23 +128,36 @@ export function infrastructureAdmissionPolicyRules(
     purpose,
     protocol: binding.protocol,
     operation,
-    requiredCredentialTypes: ['OANInfrastructureAuthorizationCredential'],
+    requiredCredentialTypes: [binding.role === 'vc-issuer'
+      ? 'OANVCIssuerAuthorizationCredential' : 'OANInfrastructureAuthorizationCredential'],
     requiredCredentialClaims: {
       OANInfrastructureAuthorizationCredential: [
         '/credentialSubject/id', '/credentialSubject/role', '/credentialSubject/endpoint',
-        '/credentialSubject/authorizedDomains', '/credentialSubject/didDocumentStableHash',
+        '/credentialSubject/authorizedDomains', '/credentialSubject/didDocumentHash',
         ...(binding.role === 'vc-issuer' ? ['/credentialSubject/authorizedCredentialTypes'] : []),
+      ],
+      OANVCIssuerAuthorizationCredential: [
+        '/credentialSubject/id', '/credentialSubject/role', '/credentialSubject/endpoint',
+        '/credentialSubject/didDocumentHash',
+        '/credentialSubject/authorizedCredentialTypes',
+        '/credentialSubject/credentialStatusEndpoint',
+        '/credentialSubject/governancePolicyHash',
       ],
     },
     nonInteractive: true,
     infrastructureRole: binding.role,
     credentials: [
       {
-        type: 'OANInfrastructureAuthorizationCredential',
+        type: binding.role === 'vc-issuer'
+          ? 'OANVCIssuerAuthorizationCredential' : 'OANInfrastructureAuthorizationCredential',
         allowedClaims: [
           '/credentialSubject/id', '/credentialSubject/role', '/credentialSubject/endpoint',
-          '/credentialSubject/authorizedDomains', '/credentialSubject/didDocumentStableHash',
+          '/credentialSubject/authorizedDomains', '/credentialSubject/didDocumentHash',
           ...(binding.role === 'vc-issuer' ? ['/credentialSubject/authorizedCredentialTypes'] : []),
+          ...(binding.role === 'vc-issuer' ? [
+            '/credentialSubject/credentialStatusEndpoint',
+            '/credentialSubject/governancePolicyHash',
+          ] : []),
         ],
         mode: 'automatic' as const,
       },

@@ -43,6 +43,8 @@ export interface InfrastructureAdmissionClaims {
   authorizedDomains?: string[];
   didDocumentStableHash?: string;
   authorizedCredentialTypes?: string[];
+  credentialStatusEndpoint?: string;
+  governancePolicyHash?: string;
   governanceVersion?: string;
 }
 

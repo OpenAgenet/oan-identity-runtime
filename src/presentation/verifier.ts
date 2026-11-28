@@ -188,6 +188,10 @@ function projectInfrastructureClaims(holder: string, claims: InfrastructureAdmis
     ...(value.didDocumentStableHash ? { didDocumentStableHash: value.didDocumentStableHash } : {}),
     ...(value.authorizedCredentialTypes
       ? { authorizedCredentialTypes: [...value.authorizedCredentialTypes].sort() } : {}),
+    ...(value.credentialStatusEndpoint
+      ? { credentialStatusEndpoint: value.credentialStatusEndpoint } : {}),
+    ...(value.governancePolicyHash
+      ? { governancePolicyHash: value.governancePolicyHash } : {}),
     ...(value.governanceVersion ? { governanceVersion: value.governanceVersion } : {}),
   };
 }

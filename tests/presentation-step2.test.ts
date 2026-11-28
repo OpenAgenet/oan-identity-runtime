@@ -57,7 +57,7 @@ test('step2 infrastructure policy requires the authorization VC and never asks f
   };
   const requiredClaims = [
     '/credentialSubject/id', '/credentialSubject/role', '/credentialSubject/endpoint',
-    '/credentialSubject/authorizedDomains', '/credentialSubject/didDocumentStableHash',
+    '/credentialSubject/authorizedDomains', '/credentialSubject/didDocumentHash',
   ];
   const policy = new RuntimePresentationPolicy(infrastructureAdmissionPolicyRules([{
     callerId: 'root-admission', tenantId: 'infrastructure', identityRef: 'root',
@@ -99,7 +99,7 @@ test('step2 infrastructure role policies require their complete role-specific cl
   const peerDid = 'did:oan:TEST:node';
   const commonClaims = [
     '/credentialSubject/id', '/credentialSubject/role', '/credentialSubject/endpoint',
-    '/credentialSubject/authorizedDomains', '/credentialSubject/didDocumentStableHash',
+    '/credentialSubject/authorizedDomains', '/credentialSubject/didDocumentHash',
   ];
   for (const role of ['registrar', 'discovery', 'vc-issuer'] as const) {
     for (const [purpose, operation] of [
@@ -115,7 +115,15 @@ test('step2 infrastructure role policies require their complete role-specific cl
       protocol: 'http', role,
     }]));
     const claims = role === 'vc-issuer'
-      ? [...commonClaims, '/credentialSubject/authorizedCredentialTypes'] : commonClaims;
+      ? [
+        '/credentialSubject/id', '/credentialSubject/role', '/credentialSubject/endpoint',
+        '/credentialSubject/didDocumentHash',
+        '/credentialSubject/authorizedCredentialTypes',
+        '/credentialSubject/credentialStatusEndpoint',
+        '/credentialSubject/governancePolicyHash',
+      ] : commonClaims;
+    const credentialType = role === 'vc-issuer'
+      ? 'OANVCIssuerAuthorizationCredential' : 'OANInfrastructureAuthorizationCredential';
     const request = {
       profile: 'oan-vp-request-v1' as const, requestId: `request-${role}`, verifier: localDid,
       expectedHolder: peerDid, audience: peerDid, purpose, challenge: 'challenge',
@@ -123,14 +131,14 @@ test('step2 infrastructure role policies require their complete role-specific cl
       expiresAt: new Date(Date.now() + 60_000).toISOString(), sessionId: 'session-1',
       protocol: 'http' as const, operation,
       requiredCredentials: [{
-        type: 'OANInfrastructureAuthorizationCredential', trustedIssuers: [localDid], requiredClaims: claims,
+        type: credentialType, trustedIssuers: [localDid], requiredClaims: claims,
       }], optionalCredentials: [],
     };
     assert.equal(policy.authorize(context, request, localDid).infrastructureRole, role);
     assert.throws(() => policy.authorize(context, {
       ...request,
       requiredCredentials: [{
-        type: 'OANInfrastructureAuthorizationCredential', trustedIssuers: [localDid],
+        type: credentialType, trustedIssuers: [localDid],
         requiredClaims: claims.slice(0, -1),
       }],
     }, localDid), /vp_credential_missing/);
@@ -197,6 +205,98 @@ test('step2 local Root trust adapter returns only validated infrastructure claim
     authorizedDomains: ['example'], didDocumentStableHash: 'sha256:' + 'a'.repeat(64),
     governanceVersion: '42',
   });
+});
+
+test('step4 local Root trust adapter enforces the complete VC Issuer claim set', async () => {
+  const rootDid = 'did:oan:TEST:root';
+  const nodeDid = 'did:oan:TEST:issuer';
+  const claims = {
+    subjectDid: nodeDid,
+    role: 'vc-issuer' as const,
+    endpoint: 'https://issuer.example/',
+    didDocumentStableHash: `sha256:${'a'.repeat(64)}`,
+    authorizedCredentialTypes: ['OANAuditResultCredential', 'OANQualificationCredential'],
+    credentialStatusEndpoint: 'https://issuer.example/credentials/status',
+    governancePolicyHash: `sha256:${'b'.repeat(64)}`,
+  };
+  const verifyClaims = async (candidate: typeof claims) => new LocalRootTrustCredentialVerifier({
+    async verify() {
+      return {
+        valid: true, signature: 'valid', issuerAuthorization: 'unknown', status: 'active',
+        type: 'OANVCIssuerAuthorizationCredential', issuer: rootDid, subject: nodeDid,
+      } as const;
+    },
+  }, rootDid, {
+    async verifyInfrastructureAuthorization() {
+      return { active: true, current: true, governanceVersion: '7', claims: candidate };
+    },
+  }).verify({
+    id: 'urn:uuid:issuer-credential', issuer: rootDid, credentialSubject: { id: nodeDid },
+  }, { purpose: 'presentation', now: Date.now() });
+  const verifier = new LocalRootTrustCredentialVerifier({
+    async verify() {
+      return {
+        valid: true, signature: 'valid', issuerAuthorization: 'unknown', status: 'active',
+        type: 'OANVCIssuerAuthorizationCredential', issuer: rootDid, subject: nodeDid,
+      } as const;
+    },
+  }, rootDid, {
+    async verifyInfrastructureAuthorization() {
+      return { active: true, current: true, governanceVersion: '7', claims };
+    },
+  });
+  const result = await verifier.verify({
+    id: 'urn:uuid:issuer-credential', issuer: rootDid, credentialSubject: { id: nodeDid },
+  }, { purpose: 'presentation', now: Date.now() });
+  assert.equal(result.valid, true);
+  assert.deepEqual(result.effectiveClaims, { ...claims, governanceVersion: '7' });
+
+  const invalid = new LocalRootTrustCredentialVerifier({
+    async verify() {
+      return {
+        valid: true, signature: 'valid', issuerAuthorization: 'unknown', status: 'active',
+        type: 'OANVCIssuerAuthorizationCredential', issuer: rootDid, subject: nodeDid,
+      } as const;
+    },
+  }, rootDid, {
+    async verifyInfrastructureAuthorization() {
+      return {
+        active: true, current: true, governanceVersion: '7',
+        claims: { ...claims, governancePolicyHash: undefined },
+      };
+    },
+  });
+  await assert.rejects(() => invalid.verify({
+    id: 'urn:uuid:issuer-credential', issuer: rootDid, credentialSubject: { id: nodeDid },
+  }, { purpose: 'presentation', now: Date.now() }), /vp_trust_adapter_invalid/);
+
+  const confused = new LocalRootTrustCredentialVerifier({
+    async verify() {
+      return {
+        valid: true, signature: 'valid', issuerAuthorization: 'unknown', status: 'active',
+        type: 'OANInfrastructureAuthorizationCredential', issuer: rootDid, subject: nodeDid,
+      } as const;
+    },
+  }, rootDid, {
+    async verifyInfrastructureAuthorization() {
+      return { active: true, current: true, governanceVersion: '7', claims };
+    },
+  });
+  await assert.rejects(() => confused.verify({
+    id: 'urn:uuid:issuer-credential', issuer: rootDid, credentialSubject: { id: nodeDid },
+  }, { purpose: 'presentation', now: Date.now() }), /vp_trust_adapter_invalid/);
+  await assert.rejects(() => verifyClaims({
+    ...claims,
+    authorizedCredentialTypes: ['OANQualificationCredential', 'OANAuditResultCredential'],
+  }), /vp_trust_adapter_invalid/);
+  await assert.rejects(() => verifyClaims({
+    ...claims,
+    credentialStatusEndpoint: 'https://ISSUER.example/credentials/status',
+  }), /vp_trust_adapter_invalid/);
+  await assert.rejects(() => verifyClaims({
+    ...claims,
+    didDocumentStableHash: `sha256:${'A'.repeat(64)}`,
+  }), /vp_trust_adapter_invalid/);
 });
 
 test('step2 PostgreSQL store atomically consumes one challenge across two runtime stores', async () => {
