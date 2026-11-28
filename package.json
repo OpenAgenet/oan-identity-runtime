@@ -34,10 +34,13 @@
     "@modelcontextprotocol/sdk": "1.32.1",
     "@openagenet/oan-sdk-ts": "file:../oan-sdk-ts",
     "base58-universal": "^2.0.0",
-    "jose": "^6.1.0"
+    "jose": "^6.1.0",
+    "pg": "^8.16.3"
   },
   "devDependencies": {
     "@types/node": "^26.0.0",
+    "@types/pg": "^8.15.5",
+    "pg-mem": "^3.0.5",
     "tsx": "^4.21.0",
     "typescript": "^6.0.3"
   },

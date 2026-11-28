@@ -3,7 +3,11 @@
 // Initial author: JINLIANG XU
 // Email: jlxufly@gmail.com
 
-import type { CredentialVerificationEvidence, CredentialVerifier } from './types.js';
+import type {
+  CredentialVerificationEvidence,
+  CredentialVerifier,
+  InfrastructureAdmissionClaims,
+} from './types.js';
 
 export type IssuerAuthorizationMode = 'at-issuance' | 'current' | 'both';
 
@@ -157,6 +161,82 @@ export class OanTrustCredentialVerifier implements CredentialVerifier {
       return JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes)) as T;
     } finally { clearTimeout(timer); }
   }
+}
+
+export interface LocalRootCredentialStateAdapter {
+  verifyInfrastructureAuthorization(input: {
+    credentialId?: string;
+    issuer: string;
+    subject: string;
+    credentialDigestInput: Readonly<Record<string, unknown>>;
+    now: number;
+  }): Promise<{
+    active: boolean;
+    current: boolean;
+    governanceVersion: string;
+    claims: InfrastructureAdmissionClaims;
+  }>;
+}
+
+export class LocalRootTrustCredentialVerifier implements CredentialVerifier {
+  constructor(
+    private readonly base: CredentialVerifier,
+    private readonly rootDid: string,
+    private readonly adapter: LocalRootCredentialStateAdapter,
+  ) {
+    if (!rootDid || !adapter) throw new Error('vp_trust_config_invalid');
+  }
+
+  async verify(
+    credential: Readonly<Record<string, unknown>>,
+    context: { purpose: 'import' | 'presentation'; now: number },
+  ): Promise<CredentialVerificationEvidence> {
+    const cryptographic = await this.base.verify(credential, context);
+    if (cryptographic.type !== 'OANInfrastructureAuthorizationCredential') return cryptographic;
+    if (!cryptographic.valid || cryptographic.signature !== 'valid'
+      || cryptographic.issuer !== this.rootDid) return {
+      ...cryptographic, valid: false, issuerAuthorization: 'invalid',
+      reasonCode: 'vp_issuer_untrusted',
+    };
+    const local = await this.adapter.verifyInfrastructureAuthorization({
+      ...(typeof credential.id === 'string' ? { credentialId: credential.id } : {}),
+      issuer: cryptographic.issuer,
+      subject: cryptographic.subject,
+      credentialDigestInput: structuredClone(credential),
+      now: context.now,
+    });
+    const claims = validateInfrastructureClaims(local.claims, cryptographic.subject);
+    const active = local.active && local.current;
+    return {
+      ...cryptographic,
+      valid: cryptographic.valid && active,
+      issuerAuthorization: local.active ? 'valid' : 'invalid',
+      status: local.active ? cryptographic.status : 'revoked',
+      governance: {
+        state: local.active ? 'active' : 'revoked',
+        freshness: local.current ? 'current' : 'stale',
+      },
+      effectiveClaims: { ...claims, governanceVersion: local.governanceVersion },
+      ...(!active ? { reasonCode: local.current ? 'vp_credential_revoked' : 'vp_governance_rejected' } : {}),
+    };
+  }
+}
+
+function validateInfrastructureClaims(
+  claims: InfrastructureAdmissionClaims,
+  subject: string,
+): InfrastructureAdmissionClaims {
+  if (!claims || claims.subjectDid !== subject
+    || (claims.role !== undefined && !['registrar', 'discovery', 'vc-issuer'].includes(claims.role))
+    || (claims.authorizedDomains !== undefined
+      && (!Array.isArray(claims.authorizedDomains)
+        || claims.authorizedDomains.some(value => typeof value !== 'string' || !value)))
+    || (claims.authorizedCredentialTypes !== undefined
+      && (!Array.isArray(claims.authorizedCredentialTypes)
+        || claims.authorizedCredentialTypes.some(value => typeof value !== 'string' || !value)))) {
+    throw new Error('vp_trust_adapter_invalid');
+  }
+  return structuredClone(claims);
 }
 
 function trustedBase(value:string, allowLoopbackHttp:boolean):URL { const url=new URL(value.endsWith('/')?value:`${value}/`);

@@ -16,9 +16,10 @@ import type {
   StoredPresentationRequestBinding,
 } from './types.js';
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 export class SqlitePresentationStateStore implements PresentationStateStore {
+  readonly capabilities = { kind: 'sqlite', shared: false, transactional: true } as const;
   private readonly db: DatabaseSync;
   private readonly key: Uint8Array;
 
@@ -78,6 +79,19 @@ export class SqlitePresentationStateStore implements PresentationStateStore {
           UPDATE vp_schema_version SET version=1;
         `);
       }
+      if (current < 2) {
+        this.db.exec(`
+          ALTER TABLE vp_requests ADD COLUMN tenant_key TEXT NOT NULL DEFAULT '';
+          ALTER TABLE vp_requests ADD COLUMN idempotency_key TEXT;
+          ALTER TABLE vp_requests ADD COLUMN creation_digest TEXT;
+          ALTER TABLE vp_requests ADD COLUMN cryptosuite TEXT;
+          ALTER TABLE vp_requests ADD COLUMN policy_version TEXT;
+          UPDATE vp_requests SET tenant_key=COALESCE(tenant_id,'');
+          CREATE UNIQUE INDEX vp_requests_idempotency
+            ON vp_requests(caller_id,tenant_key,idempotency_key) WHERE idempotency_key IS NOT NULL;
+          UPDATE vp_schema_version SET version=2;
+        `);
+      }
       this.db.exec('COMMIT');
     } catch (error) {
       this.db.exec('ROLLBACK');
@@ -100,6 +114,35 @@ export class SqlitePresentationStateStore implements PresentationStateStore {
         metadata.verifiedAt, metadata.reasonCode ?? null, ciphertext,
       );
     } catch (error) {
+      if (String(error).includes('UNIQUE')) throw new RuntimeError('credential_already_imported');
+      throw error;
+    }
+  }
+
+  async replaceCredential(previousId: string, metadata: CredentialMetadata, rawJson: string): Promise<void> {
+    const ciphertext = sealBlob(JSON.stringify({
+      rawJson, identityRef: metadata.identityRef, digest: metadata.digest,
+    }), this.key, credentialRecordId(metadata.id), 1);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const previous = this.db.prepare('SELECT identity_ref,type,subject FROM vp_credentials WHERE id=?').get(previousId);
+      if (!previous || String(previous.identity_ref) !== metadata.identityRef
+        || String(previous.type) !== metadata.type || String(previous.subject) !== metadata.subject) {
+        throw new RuntimeError('vp_credential_invalid');
+      }
+      this.db.prepare(`INSERT INTO vp_credentials
+        (id,identity_ref,digest,type,issuer,subject,status,trust,disclosure,valid_from,valid_until,claim_count,imported_at,verified_at,reason_code,generation,ciphertext)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)`).run(
+        metadata.id, metadata.identityRef, metadata.digest, metadata.type, metadata.issuer, metadata.subject,
+        metadata.status, metadata.trust, metadata.disclosure, metadata.validFrom ?? null,
+        metadata.validUntil ?? null, metadata.claimCount, metadata.importedAt,
+        metadata.verifiedAt, metadata.reasonCode ?? null, ciphertext,
+      );
+      const removed = this.db.prepare('DELETE FROM vp_credentials WHERE id=?').run(previousId);
+      if (Number(removed.changes) !== 1) throw new RuntimeError('vp_credential_invalid');
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
       if (String(error).includes('UNIQUE')) throw new RuntimeError('credential_already_imported');
       throw error;
     }
@@ -150,17 +193,25 @@ export class SqlitePresentationStateStore implements PresentationStateStore {
     const ciphertext = sealBlob(JSON.stringify({ signed, binding }), this.key, id, 1);
     try {
       this.db.prepare(`INSERT INTO vp_requests
-        (request_id,caller_id,tenant_id,identity_ref,peer_did,purpose,protocol,protocol_version,operation,session_id,request_digest,challenge_hash,expires_at,consumed_at,generation,ciphertext)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,1,?)`).run(
+        (request_id,caller_id,tenant_id,identity_ref,peer_did,purpose,protocol,protocol_version,operation,session_id,request_digest,challenge_hash,expires_at,consumed_at,generation,ciphertext,tenant_key,idempotency_key,creation_digest,cryptosuite,policy_version)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,1,?,?,?,?,?,?)`).run(
         binding.requestId, binding.caller.callerId, binding.caller.tenantId ?? null,
         binding.identityRef, binding.peerDid, binding.purpose, binding.protocol,
         binding.protocolVersion ?? null, binding.operation, binding.sessionId,
         binding.requestDigest, binding.challengeHash, binding.expiresAt, ciphertext,
+        binding.caller.tenantId ?? '', binding.idempotencyKey ?? null,
+        binding.creationDigest ?? null, binding.cryptosuite ?? null, binding.policyVersion ?? null,
       );
     } catch (error) {
       if (String(error).includes('UNIQUE')) throw new RuntimeError('vp_request_exists');
       throw error;
     }
+  }
+
+  async loadRequestByIdempotency(callerId: string, tenantId: string | undefined, idempotencyKey: string) {
+    const row = this.db.prepare(`SELECT request_id FROM vp_requests
+      WHERE caller_id=? AND tenant_key=? AND idempotency_key=?`).get(callerId, tenantId ?? '', idempotencyKey);
+    return row ? this.loadRequest(String(row.request_id)) : undefined;
   }
 
   async loadRequest(requestId: string): Promise<{ binding: StoredPresentationRequestBinding; signed: SignedPresentationRequest } | undefined> {
@@ -287,6 +338,10 @@ function rowToRequestBinding(row: Record<string, unknown>): StoredPresentationRe
     requestDigest: String(row.request_digest), challengeHash: String(row.challenge_hash),
     expiresAt: Number(row.expires_at),
     ...(row.consumed_at === null ? {} : { consumedAt: Number(row.consumed_at) }),
+    ...(row.idempotency_key === null ? {} : { idempotencyKey: String(row.idempotency_key) }),
+    ...(row.creation_digest === null ? {} : { creationDigest: String(row.creation_digest) }),
+    ...(row.cryptosuite === null ? {} : { cryptosuite: String(row.cryptosuite) }),
+    ...(row.policy_version === null ? {} : { policyVersion: String(row.policy_version) }),
   };
 }
 
@@ -297,7 +352,9 @@ function sameRequestBinding(left: StoredPresentationRequestBinding, right: Store
     && left.protocol === right.protocol && left.protocolVersion === right.protocolVersion
     && left.operation === right.operation && left.sessionId === right.sessionId
     && left.requestDigest === right.requestDigest && left.challengeHash === right.challengeHash
-    && left.expiresAt === right.expiresAt;
+    && left.expiresAt === right.expiresAt && left.idempotencyKey === right.idempotencyKey
+    && left.creationDigest === right.creationDigest && left.cryptosuite === right.cryptosuite
+    && left.policyVersion === right.policyVersion;
 }
 
 function credentialRecordId(id: string): string { return `vp:credential:${id}`; }

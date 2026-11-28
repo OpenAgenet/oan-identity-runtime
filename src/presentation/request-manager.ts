@@ -4,12 +4,13 @@
 // Email: jlxufly@gmail.com
 
 import { randomBytes, randomUUID } from 'node:crypto';
-import { decode as base58Decode, encode as base58Encode } from 'base58-universal';
 import {
   canonicalJson,
   createPresentationRequest,
   parsePresentationRequest,
   presentationRequestDigest,
+  signPresentationRequest,
+  verifySignedPresentationRequest,
 } from '@openagenet/oan-sdk-ts';
 import type { OanCredentialRequirementItem, OanRequestBinding } from '@openagenet/oan-sdk-ts/protocol-types';
 import type { IdentityRepository } from '../catalog/index.js';
@@ -45,6 +46,8 @@ export class PresentationRequestManager {
     optionalCredentials?: OanCredentialRequirementItem[];
     requestBinding?: OanRequestBinding;
     lifetimeMs?: number;
+    idempotencyKey?: string;
+    policyVersion?: string;
   }): Promise<SignedPresentationRequest> {
     const snapshot = structuredClone(input);
     const now = this.now();
@@ -53,6 +56,29 @@ export class PresentationRequestManager {
     await requireSession(this.deps.sessions, snapshot.context, identity.did, now);
     const lifetimeMs = snapshot.lifetimeMs ?? 60_000;
     if (!Number.isInteger(lifetimeMs) || lifetimeMs < 1_000 || lifetimeMs > 60_000) throw new RuntimeError('vp_request_expired');
+    const idempotencyKey = snapshot.idempotencyKey;
+    if (idempotencyKey !== undefined && !/^[A-Za-z0-9._:-]{16,128}$/.test(idempotencyKey)) {
+      throw new RuntimeError('vp_malformed');
+    }
+    const creationDigest = sha256Text(canonicalJson({
+      context: snapshot.context,
+      requiredCredentials: snapshot.requiredCredentials,
+      optionalCredentials: snapshot.optionalCredentials ?? [],
+      requestBinding: snapshot.requestBinding ?? null,
+      lifetimeMs,
+      policyVersion: snapshot.policyVersion ?? 'default',
+    }));
+    if (idempotencyKey) {
+      const existing = await this.deps.state.loadRequestByIdempotency(
+        snapshot.context.caller.callerId, snapshot.context.caller.tenantId, idempotencyKey,
+      );
+      if (existing) {
+        if (existing.binding.creationDigest !== creationDigest || existing.binding.expiresAt <= now) {
+          throw new RuntimeError('vp_request_binding_mismatch');
+        }
+        return structuredClone(existing.signed);
+      }
+    }
     const request = createPresentationRequest({
       requestId: randomUUID(), verifier: identity.did,
       expectedHolder: snapshot.context.peerDid, purpose: snapshot.context.purpose,
@@ -66,19 +92,24 @@ export class PresentationRequestManager {
     this.deps.policy.authorize(snapshot.context, request, identity.did);
     const signer = await this.deps.keys.resolve(identity.keyRef, 'presentation-request');
     await assertSignerBinding(identity, signer);
-    const bytes = requestSignatureInput(request);
-    const signature = new Uint8Array(await signer.signPreparedInput(bytes));
-    if (signature.byteLength !== 64) throw new RuntimeError('vp_request_signature_invalid');
-    const signed: SignedPresentationRequest = {
-      request,
-      signature: {
-        type: 'DataIntegrityProof', cryptosuite: 'oan-eddsa-jcs-2026',
-        verificationMethod: signer.keyId, proofPurpose: 'authentication',
-        proofValue: `z${base58Encode(signature)}`,
-      },
+    let signed: SignedPresentationRequest;
+    try { signed = await signPresentationRequest(request, signer); }
+    catch { throw new RuntimeError('vp_request_signature_invalid'); }
+    const binding = {
+      ...await bindingFor(snapshot.context, request),
+      ...(idempotencyKey ? { idempotencyKey, creationDigest } : {}),
+      cryptosuite: signed.signature.cryptosuite,
+      policyVersion: snapshot.policyVersion ?? 'default',
     };
-    const binding = await bindingFor(snapshot.context, request);
-    await this.deps.state.saveRequest(binding, signed);
+    try { await this.deps.state.saveRequest(binding, signed); }
+    catch (error) {
+      if (!idempotencyKey) throw error;
+      const existing = await this.deps.state.loadRequestByIdempotency(
+        snapshot.context.caller.callerId, snapshot.context.caller.tenantId, idempotencyKey,
+      );
+      if (!existing || existing.binding.creationDigest !== creationDigest || existing.binding.expiresAt <= now) throw error;
+      return structuredClone(existing.signed);
+    }
     await this.deps.audit.append({ timestamp: new Date(now).toISOString(), action: 'presentation_request_create', outcome: 'allowed', identityRef: snapshot.context.identityRef }).catch(() => {});
     return structuredClone(signed);
   }
@@ -94,7 +125,7 @@ export class PresentationRequestManager {
     this.deps.policy.authorize(contextSnapshot, request, identity.did);
     if (request.domain !== domainFor(request.verifier)) throw new RuntimeError('vp_audience_mismatch');
     if (Date.parse(request.createdAt) > now + 30_000 || Date.parse(request.expiresAt) <= now) throw new RuntimeError('vp_request_expired');
-    if (snapshot.signature.type !== 'DataIntegrityProof' || snapshot.signature.cryptosuite !== 'oan-eddsa-jcs-2026'
+    if (snapshot.signature.type !== 'DataIntegrityProof'
       || snapshot.signature.proofPurpose !== 'authentication'
       || !snapshot.signature.verificationMethod.startsWith(`${request.verifier}#`)
       || !snapshot.signature.proofValue.startsWith('z')) throw new RuntimeError('vp_request_signature_invalid');
@@ -102,9 +133,8 @@ export class PresentationRequestManager {
     try {
       publicJwk = await this.deps.requestKeys.resolve({ verifier: request.verifier, verificationMethod: snapshot.signature.verificationMethod });
     } catch { throw new RuntimeError('vp_holder_key_version_unknown'); }
-    if (!await verifyEd25519(requestSignatureInput(request), snapshot.signature.proofValue, publicJwk)) {
-      throw new RuntimeError('vp_request_signature_invalid');
-    }
+    try { await verifySignedPresentationRequest(snapshot, publicJwk); }
+    catch { throw new RuntimeError('vp_request_signature_invalid'); }
     await this.deps.audit.append({ timestamp: new Date(now).toISOString(), action: 'presentation_request_verify', outcome: 'allowed', identityRef: contextSnapshot.identityRef }).catch(() => {});
     return snapshot;
   }
@@ -140,23 +170,9 @@ export async function assertSignerBinding(identity: Awaited<ReturnType<IdentityR
   const method = identity.didDocument.verificationMethod?.find(candidate => candidate.id === identity.verificationMethodId);
   const publicJwk = await signer.publicKey();
   if (signer.keyId !== identity.verificationMethodId || method?.controller !== identity.did
+    || !identity.didDocument.authentication?.includes(identity.verificationMethodId)
     || method.publicKeyJwk?.x !== publicJwk.x || method.publicKeyJwk?.crv !== publicJwk.crv
     || method.publicKeyJwk?.kty !== publicJwk.kty || 'd' in publicJwk) throw new RuntimeError('identity_key_binding_mismatch');
-}
-
-function requestSignatureInput(request: ReturnType<typeof createPresentationRequest>): Uint8Array {
-  return new TextEncoder().encode(canonicalJson({ profile: 'oan-presentation-request-signature-v1', request }));
-}
-
-async function verifyEd25519(input: Uint8Array, proofValue: string, jwk: Record<string, unknown>): Promise<boolean> {
-  try {
-    if (jwk.kty !== 'OKP' || jwk.crv !== 'Ed25519' || typeof jwk.x !== 'string' || 'd' in jwk) return false;
-    const key = await crypto.subtle.importKey('jwk', jwk as JsonWebKey, 'Ed25519', false, ['verify']);
-    const signature = new Uint8Array(base58Decode(proofValue.slice(1)));
-    return signature.byteLength === 64 && await crypto.subtle.verify(
-      'Ed25519', key, new Uint8Array(signature), new Uint8Array(input),
-    );
-  } catch { return false; }
 }
 
 function domainFor(did: string): string { return `urn:oan:vp:${did}`; }

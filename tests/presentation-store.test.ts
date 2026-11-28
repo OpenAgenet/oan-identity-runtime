@@ -216,7 +216,7 @@ test('S2: schema migration is idempotent and unknown future versions fail closed
     inspected.close();
 
     const future = new DatabaseSync(futurePath);
-    future.exec('CREATE TABLE vp_schema_version (version INTEGER NOT NULL); INSERT INTO vp_schema_version(version) VALUES (2);');
+    future.exec('CREATE TABLE vp_schema_version (version INTEGER NOT NULL); INSERT INTO vp_schema_version(version) VALUES (3);');
     future.close();
     assert.throws(() => new SqlitePresentationStateStore(futurePath, harness.key), /vp_schema_version_unsupported/);
   } finally {

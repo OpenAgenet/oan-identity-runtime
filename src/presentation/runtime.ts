@@ -13,6 +13,7 @@ import { PresentationVerifier } from './verifier.js';
 import type {
   PresentationOperationContext,
   PresentationRuntimeOperation,
+  PresentationRuntimeCapabilities,
   PresentationRuntimeResponse,
   SignedPresentationRequest,
 } from './types.js';
@@ -21,16 +22,7 @@ import { FixedWindowPresentationRateLimiter, type PresentationRateLimiter } from
 
 export class PresentationRuntime {
   private readonly rateLimiter: PresentationRateLimiter;
-  readonly capabilities = {
-    schemaVersion: '1' as const,
-    profiles: ['oan-vp-v1'] as const,
-    cryptosuites: ['oan-eddsa-jcs-2026'] as const,
-    maxPresentationBytes: RUNTIME_MAX_PRESENTATION_BYTES,
-    operations: [
-      'presentation.capabilities', 'presentation.request.create', 'presentation.request.verify', 'presentation.create',
-      'presentation.verify', 'presentation.receipt.inspect', 'credential.list-metadata', 'credential.import',
-    ] as const,
-  };
+  readonly capabilities: PresentationRuntimeCapabilities;
 
   constructor(private readonly deps: {
     credentials: RuntimeCredentialStore;
@@ -39,8 +31,41 @@ export class PresentationRuntime {
     verifier: PresentationVerifier;
     receipts: PresentationReceiptInspector;
     trustedHostCallers: readonly string[];
+    trustedHostIdentities?: readonly {
+      callerId: string;
+      tenantId?: string;
+      identityRefs: readonly string[];
+    }[];
     rateLimiter?: PresentationRateLimiter;
-  }) { this.rateLimiter = deps.rateLimiter ?? new FixedWindowPresentationRateLimiter(); }
+    cryptosuites?: readonly string[];
+    storeCapabilities?: PresentationRuntimeCapabilities['store'];
+    selfCheck?: (identityRef: string) => Promise<Record<string, unknown>>;
+    maxPresentationBytes?: number;
+  }) {
+    this.rateLimiter = deps.rateLimiter ?? new FixedWindowPresentationRateLimiter();
+    const operations: PresentationRuntimeOperation[] = [
+      'presentation.capabilities', 'presentation.request.create', 'presentation.request.verify', 'presentation.create',
+      'presentation.verify', 'presentation.receipt.inspect', 'credential.list-metadata', 'credential.import',
+    ];
+    if (deps.selfCheck) operations.push('identity.self-check');
+    const cryptosuites = [...new Set(deps.cryptosuites ?? ['oan-eddsa-jcs-2026'])];
+    if (cryptosuites.length === 0 || cryptosuites.some(value => !['oan-eddsa-jcs-2026', 'oan-sm2-sm3-jcs-2026'].includes(value))) {
+      throw new RuntimeError('vp_profile_unsupported');
+    }
+    const maxPresentationBytes = deps.maxPresentationBytes ?? RUNTIME_MAX_PRESENTATION_BYTES;
+    if (!Number.isInteger(maxPresentationBytes) || maxPresentationBytes < 1024
+      || maxPresentationBytes > RUNTIME_MAX_PRESENTATION_BYTES) throw new RuntimeError('vp_too_large');
+    const store: PresentationRuntimeCapabilities['store'] = deps.storeCapabilities
+      ? structuredClone(deps.storeCapabilities)
+      : { kind: 'custom', shared: false, transactional: true };
+    this.capabilities = Object.freeze({
+      schemaVersion: '1', apiVersion: '1.0', profiles: ['oan-vp-v1'] as const,
+      cryptosuites: Object.freeze(cryptosuites),
+      maxPresentationBytes,
+      operations: Object.freeze(operations),
+      store,
+    });
+  }
 
   async dispatch(caller: CallerContext, frame: {
     schemaVersion: string;
@@ -62,17 +87,24 @@ export class PresentationRuntime {
       const input = record(frame.input);
       switch (frame.operation) {
         case 'credential.import': {
-          this.requireTrustedHost(caller);
+          this.requireTrustedIdentity(caller, string(input.identityRef));
           const metadata = await this.deps.credentials.importCredential({
             rawJson: utf8String(input.rawJson, RUNTIME_MAX_PRESENTATION_BYTES), mediaType: string(input.mediaType),
             disclosure: enumValue(input.disclosure, ['public', 'restricted', 'prohibited']),
             identityRef: string(input.identityRef), quarantineInvalid: input.quarantineInvalid === true,
+            ...(input.replaceCredentialId === undefined ? {} : { replaceCredentialId: string(input.replaceCredentialId) }),
           });
           return { schemaVersion: '1', requestId, decision: metadata.trust === 'trusted' ? 'allow' : 'deny', result: metadata };
         }
         case 'credential.list-metadata': {
-          this.requireTrustedHost(caller);
-          return { schemaVersion: '1', requestId, decision: 'allow', result: await this.deps.credentials.listMetadata() };
+          const identityRef = string(input.identityRef);
+          this.requireTrustedIdentity(caller, identityRef);
+          return { schemaVersion: '1', requestId, decision: 'allow', result: await this.deps.credentials.listMetadata({ identityRef }) };
+        }
+        case 'identity.self-check': {
+          this.requireTrustedIdentity(caller, string(input.identityRef));
+          if (!this.deps.selfCheck) return { schemaVersion: '1', requestId, decision: 'unsupported', errorCode: 'vp_profile_unsupported' };
+          return { schemaVersion: '1', requestId, decision: 'allow', result: await this.deps.selfCheck(string(input.identityRef)) };
         }
         case 'presentation.request.create': {
           const context = operationContext(caller, input.context);
@@ -83,6 +115,8 @@ export class PresentationRuntime {
             optionalCredentials: input.optionalCredentials === undefined ? [] : array(input.optionalCredentials) as never,
             requestBinding: input.requestBinding as never,
             ...(input.lifetimeMs === undefined ? {} : { lifetimeMs: number(input.lifetimeMs) }),
+            ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: string(input.idempotencyKey) }),
+            ...(input.policyVersion === undefined ? {} : { policyVersion: string(input.policyVersion) }),
           });
           return { schemaVersion: '1', requestId, decision: 'allow', result: signed };
         }
@@ -117,6 +151,14 @@ export class PresentationRuntime {
 
   private requireTrustedHost(caller: CallerContext): void {
     if (!this.deps.trustedHostCallers.includes(caller.callerId)) throw new RuntimeError('vp_policy_denied');
+  }
+
+  private requireTrustedIdentity(caller: CallerContext, identityRef: string): void {
+    this.requireTrustedHost(caller);
+    if (!this.deps.trustedHostIdentities) return;
+    const binding = this.deps.trustedHostIdentities.find(value => value.callerId === caller.callerId
+      && value.tenantId === caller.tenantId);
+    if (!binding || !binding.identityRefs.includes(identityRef)) throw new RuntimeError('vp_policy_denied');
   }
 
   private requireRateLimit(context: PresentationOperationContext, operation: PresentationRuntimeOperation): void {

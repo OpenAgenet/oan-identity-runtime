@@ -27,6 +27,7 @@ import type {
   PresentationStateStore,
   PresentationVerifyInput,
   StoredPresentationRequestBinding,
+  InfrastructureAdmissionClaims,
 } from './types.js';
 import { RUNTIME_MAX_PRESENTATION_BYTES } from './runtime-limits.js';
 
@@ -55,7 +56,7 @@ export class PresentationVerifier {
       const identity = await this.deps.catalog.get(snapshot.context.identityRef);
       if (identity.status !== 'registered' || stored.signed.request.verifier !== identity.did) throw new RuntimeError('vp_audience_mismatch');
       await requireSession(this.deps.sessions, snapshot.context, identity.did, now);
-      this.deps.policy.authorize(snapshot.context, stored.signed.request, identity.did);
+      const policyDecision = this.deps.policy.authorize(snapshot.context, stored.signed.request, identity.did);
       if (stored.binding.expiresAt <= now) throw new RuntimeError('vp_request_expired');
       let presentationBytes: number;
       try { presentationBytes = new TextEncoder().encode(JSON.stringify(snapshot.presentation)).byteLength; }
@@ -77,6 +78,7 @@ export class PresentationVerifier {
       await verifyVerifiablePresentationProof(snapshot.presentation, publicJwk);
 
       const credentialResults: OanCredentialVerificationResult[] = [];
+      const infrastructureClaims: InfrastructureAdmissionClaims[] = [];
       let governance: OanPresentationVerificationResult['governance'] = { state: 'not_checked', freshness: 'not_checked' };
       let governanceChecked = true;
       for (const credential of snapshot.presentation.verifiableCredential) {
@@ -119,6 +121,7 @@ export class PresentationVerifier {
           type: evidence.type, issuer: evidence.issuer, subject: evidence.subject,
           signature: 'valid', status: 'active', issuerAuthorization: 'valid', claimsPolicy: 'satisfied',
         });
+        if (evidence.effectiveClaims) infrastructureClaims.push(structuredClone(evidence.effectiveClaims));
       }
       if (governanceChecked && credentialResults.length > 0) governance = { state: 'active', freshness: 'current' };
       if (!requiredCredentialsSatisfied(stored.signed.request, snapshot.presentation.verifiableCredential)) {
@@ -128,6 +131,12 @@ export class PresentationVerifier {
       const verifiedAt = new Date(now).toISOString();
       const expiresAt = new Date(Math.min(stored.binding.expiresAt, Date.parse(snapshot.presentation.presentationContext.expiresAt))).toISOString();
       const receiptId = randomUUID();
+      const projectedInfrastructureClaims = isInfrastructurePurpose(stored.signed.request.purpose)
+        ? projectInfrastructureClaims(snapshot.presentation.holder, infrastructureClaims) : undefined;
+      if (policyDecision.infrastructureRole
+        && projectedInfrastructureClaims?.role !== policyDecision.infrastructureRole) {
+        throw new RuntimeError('vp_policy_denied');
+      }
       const result: OanPresentationVerificationResult = {
         schemaVersion: '1', decision: 'allow', errorCode: null,
         representation: 'json-ld-data-integrity', cryptosuite: proof.cryptosuite,
@@ -145,6 +154,7 @@ export class PresentationVerifier {
         effectiveClaims: {
           subjectDid: snapshot.presentation.holder,
           credentialTypes: [...new Set(credentialResults.map(item => item.type))].sort(),
+          ...(projectedInfrastructureClaims ?? {}),
         },
         receiptId, verifiedAt, expiresAt,
       };
@@ -161,6 +171,25 @@ export class PresentationVerifier {
   }
 
   private now(): number { return (this.deps.now ?? Date.now)(); }
+}
+
+function isInfrastructurePurpose(value: string): boolean {
+  return value === 'infrastructure-node-admission' || value === 'infrastructure-node-reauthentication';
+}
+
+function projectInfrastructureClaims(holder: string, claims: InfrastructureAdmissionClaims[]): Record<string, unknown> {
+  const matching = claims.filter(value => value.subjectDid === holder);
+  if (matching.length !== 1) throw new RuntimeError('vp_holder_relationship_invalid');
+  const value = matching[0];
+  return {
+    ...(value.role ? { role: value.role } : {}),
+    ...(value.endpoint ? { endpoint: value.endpoint } : {}),
+    ...(value.authorizedDomains ? { authorizedDomains: [...value.authorizedDomains].sort() } : {}),
+    ...(value.didDocumentStableHash ? { didDocumentStableHash: value.didDocumentStableHash } : {}),
+    ...(value.authorizedCredentialTypes
+      ? { authorizedCredentialTypes: [...value.authorizedCredentialTypes].sort() } : {}),
+    ...(value.governanceVersion ? { governanceVersion: value.governanceVersion } : {}),
+  };
 }
 
 function assertContextBinding(input: PresentationVerifyInput, binding: StoredPresentationRequestBinding): void {

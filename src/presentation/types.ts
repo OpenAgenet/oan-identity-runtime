@@ -7,6 +7,7 @@ import type {
   OanPresentationRequest,
   OanPresentationVerificationResult,
   OanRequestBinding,
+  OanSignedPresentationRequest,
   OanVerifiablePresentation,
 } from '@openagenet/oan-sdk-ts/protocol-types';
 import type { CallerContext } from '../policy/index.js';
@@ -32,6 +33,17 @@ export interface CredentialVerificationEvidence {
     state: 'active' | 'suspended' | 'revoked' | 'unknown' | 'stale';
     freshness: 'current' | 'stale' | 'unknown';
   };
+  effectiveClaims?: InfrastructureAdmissionClaims;
+}
+
+export interface InfrastructureAdmissionClaims {
+  subjectDid: string;
+  role?: 'registrar' | 'discovery' | 'vc-issuer';
+  endpoint?: string;
+  authorizedDomains?: string[];
+  didDocumentStableHash?: string;
+  authorizedCredentialTypes?: string[];
+  governanceVersion?: string;
 }
 
 export interface CredentialVerifier {
@@ -64,16 +76,7 @@ export interface StoredCredential extends CredentialMetadata {
   credential: Record<string, unknown>;
 }
 
-export interface SignedPresentationRequest {
-  request: OanPresentationRequest;
-  signature: {
-    type: 'DataIntegrityProof';
-    cryptosuite: 'oan-eddsa-jcs-2026';
-    verificationMethod: string;
-    proofPurpose: 'authentication';
-    proofValue: string;
-  };
-}
+export type SignedPresentationRequest = OanSignedPresentationRequest;
 
 export interface PresentationOperationContext {
   caller: CallerContext;
@@ -92,6 +95,10 @@ export interface StoredPresentationRequestBinding extends PresentationOperationC
   challengeHash: string;
   expiresAt: number;
   consumedAt?: number;
+  idempotencyKey?: string;
+  creationDigest?: string;
+  cryptosuite?: string;
+  policyVersion?: string;
 }
 
 export interface PresentationGenerationReceipt {
@@ -112,20 +119,30 @@ export interface PersistedVerificationReceipt {
 }
 
 export interface PresentationStateStore {
+  readonly capabilities?: {
+    kind: 'sqlite' | 'postgresql' | 'custom';
+    shared: boolean;
+    transactional: boolean;
+  };
   saveCredential(metadata: CredentialMetadata, rawJson: string): Promise<void>;
+  replaceCredential(previousId: string, metadata: CredentialMetadata, rawJson: string): Promise<void>;
   updateCredentialMetadata(metadata: CredentialMetadata): Promise<void>;
   listCredentialMetadata(): Promise<CredentialMetadata[]>;
   loadCredential(id: string): Promise<StoredCredential | undefined>;
   deleteCredential(id: string): Promise<void>;
   saveRequest(binding: StoredPresentationRequestBinding, signed: SignedPresentationRequest): Promise<void>;
   loadRequest(requestId: string): Promise<{ binding: StoredPresentationRequestBinding; signed: SignedPresentationRequest } | undefined>;
+  loadRequestByIdempotency(callerId: string, tenantId: string | undefined, idempotencyKey: string): Promise<{
+    binding: StoredPresentationRequestBinding;
+    signed: SignedPresentationRequest;
+  } | undefined>;
   consumeChallenge(requestId: string, expected: StoredPresentationRequestBinding, now: number,
     presentationId: string, presentationDigest: string): Promise<void>;
   consumeChallengeAndSaveReceipt(requestId: string, expected: StoredPresentationRequestBinding, now: number,
     presentationId: string, presentationDigest: string, receipt: PersistedVerificationReceipt): Promise<void>;
   deleteExpired(now: number): Promise<number>;
   loadReceipt(receiptId: string): Promise<PersistedVerificationReceipt | undefined>;
-  close(): void;
+  close(): void | Promise<void>;
 }
 
 export interface PresentationApproval {
@@ -166,10 +183,25 @@ export interface PresentationRuntimeResponse<T = unknown> {
   result?: T;
 }
 
+export interface PresentationRuntimeCapabilities {
+  schemaVersion: '1';
+  apiVersion: '1.0';
+  profiles: readonly ['oan-vp-v1'];
+  cryptosuites: readonly string[];
+  maxPresentationBytes: number;
+  operations: readonly PresentationRuntimeOperation[];
+  store: {
+    kind: 'sqlite' | 'postgresql' | 'custom';
+    shared: boolean;
+    transactional: boolean;
+  };
+}
+
 export type PresentationRuntimeOperation =
   | 'presentation.capabilities'
   | 'credential.import'
   | 'credential.list-metadata'
+  | 'identity.self-check'
   | 'presentation.request.create'
   | 'presentation.request.verify'
   | 'presentation.create'

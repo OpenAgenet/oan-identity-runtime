@@ -22,6 +22,7 @@ export interface CredentialImportOptions {
   disclosure: CredentialDisclosure;
   identityRef: string;
   quarantineInvalid?: boolean;
+  replaceCredentialId?: string;
 }
 
 export class RuntimeCredentialStore {
@@ -63,7 +64,28 @@ export class RuntimeCredentialStore {
         verifiedAt: timestamp,
         ...(!trusted ? { reasonCode: evidenceReason(evidence, trustFailure(evidence, now)) } : {}),
       };
-      await this.state.saveCredential(metadata, preserved.rawJson);
+      const existing = (await this.state.listCredentialMetadata()).find(item =>
+        item.identityRef === metadata.identityRef && item.digest === metadata.digest);
+      if (existing) return structuredClone(existing);
+      try {
+        if (snapshot.replaceCredentialId) {
+          const previous = await this.state.loadCredential(snapshot.replaceCredentialId);
+          if (!previous || previous.identityRef !== metadata.identityRef || previous.type !== metadata.type
+            || previous.subject !== metadata.subject) throw new RuntimeError('vp_credential_invalid');
+          await this.state.replaceCredential(previous.id, metadata, preserved.rawJson);
+        } else {
+          await this.state.saveCredential(metadata, preserved.rawJson);
+        }
+      } catch (error) {
+        const recoverable = error instanceof RuntimeError
+          && (error.code === 'credential_already_imported'
+            || (snapshot.replaceCredentialId !== undefined && error.code === 'vp_credential_invalid'));
+        if (!recoverable) throw error;
+        const concurrent = (await this.state.listCredentialMetadata()).find(item =>
+          item.identityRef === metadata.identityRef && item.digest === metadata.digest);
+        if (!concurrent) throw error;
+        return structuredClone(concurrent);
+      }
       await this.audit.append({ timestamp, action: 'credential_import', outcome: trusted ? 'allowed' : 'denied', identityRef: snapshot.identityRef, ...(!trusted ? { code: metadata.reasonCode } : {}) }).catch(() => {});
       return structuredClone(metadata);
     } catch (error) {

@@ -22,11 +22,17 @@ export interface PresentationPolicyRule {
   protocol: PresentationOperationContext['protocol'];
   operation: string;
   credentials: PresentationCredentialRule[];
+  requiredCredentialTypes?: string[];
+  requiredCredentialClaims?: Record<string, string[]>;
+  nonInteractive?: boolean;
+  infrastructureRole?: InfrastructureNodeRole;
 }
 
 export interface PresentationPolicyDecision {
   approvalRequired: boolean;
   allowedTypes: string[];
+  nonInteractive?: boolean;
+  infrastructureRole?: InfrastructureNodeRole;
 }
 
 export class RuntimePresentationPolicy {
@@ -60,7 +66,23 @@ export class RuntimePresentationPolicy {
         approvalRequired ||= credentialRule.mode === 'approval';
       }
     }
-    return { approvalRequired, allowedTypes: [...allowedTypes].sort() };
+    for (const type of rule.requiredCredentialTypes ?? []) {
+      const requirement = request.requiredCredentials
+        .map(item => alternatives(item))
+        .find(values => values.length === 1 && values[0]?.type === type)?.[0];
+      if (!requirement) throw new RuntimeError('vp_credential_missing');
+      const requiredClaims = rule.requiredCredentialClaims?.[type] ?? [];
+      if (requiredClaims.some(claim => !requirement.requiredClaims.includes(claim))) {
+        throw new RuntimeError('vp_credential_missing');
+      }
+    }
+    if (rule.nonInteractive) approvalRequired = false;
+    return {
+      approvalRequired,
+      allowedTypes: [...allowedTypes].sort(),
+      ...(rule.nonInteractive ? { nonInteractive: true } : {}),
+      ...(rule.infrastructureRole ? { infrastructureRole: rule.infrastructureRole } : {}),
+    };
   }
 
   requireSelectedCredentials(
@@ -75,9 +97,59 @@ export class RuntimePresentationPolicy {
     }
     return {
       ...decision,
-      approvalRequired: decision.approvalRequired || selected.some(item => item.disclosure === 'restricted'),
+      approvalRequired: decision.nonInteractive
+        ? false : decision.approvalRequired || selected.some(item => item.disclosure === 'restricted'),
     };
   }
+}
+
+export type InfrastructureNodeRole = 'registrar' | 'discovery' | 'vc-issuer';
+
+export interface InfrastructurePolicyBinding {
+  callerId: string;
+  tenantId?: string;
+  identityRef: string;
+  peerDid: string;
+  protocol: PresentationOperationContext['protocol'];
+  role: InfrastructureNodeRole;
+}
+
+export function infrastructureAdmissionPolicyRules(
+  bindings: readonly InfrastructurePolicyBinding[],
+): PresentationPolicyRule[] {
+  return bindings.flatMap(binding => [
+    ['infrastructure-node-admission', 'infrastructure.admission.connect'],
+    ['infrastructure-node-reauthentication', 'infrastructure.admission.reauthenticate'],
+  ].map(([purpose, operation]) => ({
+    callerId: binding.callerId,
+    ...(binding.tenantId === undefined ? {} : { tenantId: binding.tenantId }),
+    identityRef: binding.identityRef,
+    peerDid: binding.peerDid,
+    purpose,
+    protocol: binding.protocol,
+    operation,
+    requiredCredentialTypes: ['OANInfrastructureAuthorizationCredential'],
+    requiredCredentialClaims: {
+      OANInfrastructureAuthorizationCredential: [
+        '/credentialSubject/id', '/credentialSubject/role', '/credentialSubject/endpoint',
+        '/credentialSubject/authorizedDomains', '/credentialSubject/didDocumentStableHash',
+        ...(binding.role === 'vc-issuer' ? ['/credentialSubject/authorizedCredentialTypes'] : []),
+      ],
+    },
+    nonInteractive: true,
+    infrastructureRole: binding.role,
+    credentials: [
+      {
+        type: 'OANInfrastructureAuthorizationCredential',
+        allowedClaims: [
+          '/credentialSubject/id', '/credentialSubject/role', '/credentialSubject/endpoint',
+          '/credentialSubject/authorizedDomains', '/credentialSubject/didDocumentStableHash',
+          ...(binding.role === 'vc-issuer' ? ['/credentialSubject/authorizedCredentialTypes'] : []),
+        ],
+        mode: 'automatic' as const,
+      },
+    ],
+  })));
 }
 
 function alternatives(item: OanCredentialRequirementItem) {

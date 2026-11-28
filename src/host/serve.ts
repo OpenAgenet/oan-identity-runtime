@@ -15,6 +15,7 @@ import { SqliteBlobStore } from '../store/sqlite.js';
 import { SqliteReplayStore } from '../session/index.js';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createPresentationHandler, PRESENTATION_HOST_FACTORY_VERSION } from '../presentation/host-factory.js';
 
 const configPath = process.argv[2];
 if (!configPath) throw new Error('runtime_host_config_required');
@@ -33,10 +34,28 @@ const host = new RuntimeHostVerifier(config.identityDid, signer, async did => {
 }, new SqliteReplayStore(config.replayPath ?? `${config.vaultPath}.replay.sqlite`));
 for (const session of sessions) await host.addVerifiedSession(session);
 let presentation: ((caller:{callerId:string;tenantId?:string},frame:unknown)=>Promise<unknown>)|undefined;
-if (config.presentationHostModule !== undefined) {
+if (config.presentationDependenciesModule !== undefined) {
+  if (typeof config.presentationDependenciesModule !== 'string' || !config.presentationDependenciesModule) throw new Error('presentation_dependencies_module_invalid');
+  const module = await import(pathToFileURL(resolve(config.presentationDependenciesModule)).href);
+  if (module.presentationDependenciesVersion !== PRESENTATION_HOST_FACTORY_VERSION
+    || typeof module.createPresentationDependencies !== 'function') throw new Error('presentation_dependencies_factory_invalid');
+  const dependencies = await module.createPresentationDependencies(config.presentationConfig ?? {});
+  const builtInPresentation = await createPresentationHandler({
+    factoryVersion: PRESENTATION_HOST_FACTORY_VERSION,
+    dependencies,
+    trustedHostCallers: Array.isArray(config.presentationTrustedHostCallers)
+      ? config.presentationTrustedHostCallers : [config.callerId],
+    cryptosuites: config.presentationCryptosuites ?? ['oan-eddsa-jcs-2026'],
+    selfCheckIdentityRefs: config.presentationSelfCheckIdentityRefs ?? [],
+    ...(config.presentationTrustedHostBindings === undefined
+      ? {} : { trustedHostBindings: config.presentationTrustedHostBindings }),
+  });
+  presentation = (caller, frame) => builtInPresentation(caller, frame as Parameters<typeof builtInPresentation>[1]);
+} else if (config.presentationHostModule !== undefined) {
   if (typeof config.presentationHostModule !== 'string' || !config.presentationHostModule) throw new Error('presentation_host_module_invalid');
   const module = await import(pathToFileURL(resolve(config.presentationHostModule)).href);
-  if (typeof module.createPresentationHandler !== 'function') throw new Error('presentation_host_factory_missing');
+  if (module.presentationHostFactoryVersion !== PRESENTATION_HOST_FACTORY_VERSION
+    || typeof module.createPresentationHandler !== 'function') throw new Error('presentation_host_factory_missing');
   const candidate = await module.createPresentationHandler(config.presentationConfig ?? {});
   if (typeof candidate !== 'function') throw new Error('presentation_host_handler_invalid');
   presentation = candidate;

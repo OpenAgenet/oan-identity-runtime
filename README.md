@@ -159,7 +159,7 @@ and cannot override protocol digest/HTTP/tenant fields. Conflicting legacy
 is rejected at signing as well as verification. These checks do not implement
 application business authorization.
 
-## Verifiable Presentation Runtime (steps 2–3)
+## Verifiable Presentation Runtime (step 2)
 
 The Runtime now implements the local OAN VP Profile v1 lifecycle between two
 identity runtimes: a verifier creates and signs a short-lived Presentation
@@ -200,13 +200,26 @@ verification also use bounded caller/tenant/peer/operation rate limiting, and
 the advertised VP size leaves room for the protected IPC envelope.
 
 Sidecar and Gateway can now enforce this result before external business traffic
-reaches a backend. The standalone Runtime host accepts an optional trusted-local
-`presentationHostModule` exporting `createPresentationHandler()`, which assembles
-the credential store, key resolvers, presentation runtime and live OAN trust
-adapter. With no module, old hosts continue to run and report VP operations as
-unsupported. Registrar, Root and public Discovery API semantics remain
-unchanged; Trust Indexer adds one versioned, read-only historical governance
-query without changing existing routes or governance writes.
+reaches a backend and can orchestrate holder-side request verification and VP
+creation for HTTP, A2A and MCP egress. `createPresentationHandler()` is the
+official production assembly point for the credential store, key resolvers,
+presentation runtime, policy, audit sink and OAN trust adapter. The standalone
+host loads trusted adapters through `presentationDependenciesModule` and always
+uses the built-in factory. The former `presentationHostModule` entry remains a
+version-checked compatibility path, not the primary production path. With no
+presentation configuration, old hosts continue to run and report VP operations
+as unsupported.
+
+`PostgresPresentationStateStore` provides the same encrypted credential,
+request, challenge and receipt contract for multiple Runtime replicas. Unique
+constraints and row-locking transactions ensure that one challenge can be
+consumed only once and that receipt persistence is atomic with consumption.
+SQLite remains the single-instance default. Capabilities are generated from the
+assembled operations, cryptosuites and store instead of advertising unavailable
+features. Infrastructure admission and reauthentication policies are
+non-interactive, require the Root authorization credential, and expose only a
+versioned minimum claim projection. Registrar, Root and public Discovery routes
+remain unchanged in this step.
 
 Selective disclosure remains out of scope:
 the builder presents complete VCs and applies disclosure policy and explicit

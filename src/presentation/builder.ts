@@ -69,6 +69,7 @@ export class PresentationBuilder {
       .filter(metadata => couldSatisfyRequest(metadata, request.requiredCredentials))
       .sort((left, right) => left.claimCount - right.claimCount || left.digest.localeCompare(right.digest));
     const candidates: Array<{ stored: StoredCredential; presented: Record<string, unknown> }> = [];
+    const credentialIds = new Map<string, string>();
     for (const metadata of eligible) {
       const stored = await this.deps.credentials.load(metadata.id);
       let holderMatches = false;
@@ -77,6 +78,14 @@ export class PresentationBuilder {
       } catch { throw new RuntimeError('vp_holder_relationship_invalid'); }
       if (!holderMatches) continue;
       const preserved = parsePreservedCredential(stored.rawJson, 'application/json');
+      const credentialId = typeof preserved.parsed.id === 'string' ? preserved.parsed.id : stored.id;
+      const previousDigest = credentialIds.get(credentialId);
+      if (previousDigest && previousDigest !== stored.digest) throw new RuntimeError('vp_credential_conflict');
+      if (previousDigest === stored.digest) continue;
+      credentialIds.set(credentialId, stored.digest);
+      if (isInfrastructurePurpose(request.purpose)
+        && stored.type === 'OANInfrastructureAuthorizationCredential'
+        && stored.subject !== identity.did) throw new RuntimeError('vp_holder_relationship_invalid');
       const presented = await prepareCredentialForPresentation(preserved, this.deps.representationAdapter);
       candidates.push({ stored, presented });
     }
@@ -117,6 +126,10 @@ export class PresentationBuilder {
   }
 
   private now(): number { return (this.deps.now ?? Date.now)(); }
+}
+
+function isInfrastructurePurpose(value: string): boolean {
+  return value === 'infrastructure-node-admission' || value === 'infrastructure-node-reauthentication';
 }
 
 function metadataOnly(stored: StoredCredential) {
