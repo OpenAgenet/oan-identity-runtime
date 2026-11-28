@@ -159,7 +159,7 @@ and cannot override protocol digest/HTTP/tenant fields. Conflicting legacy
 is rejected at signing as well as verification. These checks do not implement
 application business authorization.
 
-## Verifiable Presentation Runtime (step 2)
+## Verifiable Presentation Runtime (steps 2–3)
 
 The Runtime now implements the local OAN VP Profile v1 lifecycle between two
 identity runtimes: a verifier creates and signs a short-lived Presentation
@@ -177,10 +177,16 @@ cannot both succeed. Presentation IDs, presentation digests, challenge
 consumption and verification receipts commit in one transaction. Credentials
 are isolated by local identity reference, and critical plaintext indexes are
 cross-checked against their encrypted binding copies. A trusted
-`CredentialVerifier` port supplies issuer,
-signature and status evidence. Production Registrar, Root and Trust Indexer
-adapters are deliberately deferred to step 3, so governance is reported as
-`not_checked`, never inferred as active.
+`CredentialVerifier` port supplies issuer, signature and status evidence.
+`OanTrustCredentialVerifier` now composes that cryptographic verifier with
+bounded, no-redirect reads from Registrar registration-credential status, Root
+authorization-credential status and Trust Indexer health/current/historical
+governance. Historical qualification uses the subject-scoped
+`/governance-at` projection rather than a bounded global event page. Missing,
+mismatched, stale, fork/gap or oversized responses never
+become active. Issuer qualification can be enforced at issuance, currently, or
+at both points. Custom step-2 verifiers that do not install this adapter retain
+the explicit `not_checked` governance result.
 
 The versioned presentation facade and the existing authenticated Runtime IPC
 expose capability negotiation, credential import and metadata listing, request
@@ -193,8 +199,16 @@ private keys are not logged or returned as diagnostics. Request creation and VP
 verification also use bounded caller/tenant/peer/operation rate limiting, and
 the advertised VP size leaves room for the protected IPC envelope.
 
-This step does not enforce VP on external business traffic and does not change
-Gateway, Sidecar or OAN node services. Selective disclosure is also out of scope:
+Sidecar and Gateway can now enforce this result before external business traffic
+reaches a backend. The standalone Runtime host accepts an optional trusted-local
+`presentationHostModule` exporting `createPresentationHandler()`, which assembles
+the credential store, key resolvers, presentation runtime and live OAN trust
+adapter. With no module, old hosts continue to run and report VP operations as
+unsupported. Registrar, Root and public Discovery API semantics remain
+unchanged; Trust Indexer adds one versioned, read-only historical governance
+query without changing existing routes or governance writes.
+
+Selective disclosure remains out of scope:
 the builder presents complete VCs and applies disclosure policy and explicit
 approval before signing. Existing handshake, request/response proof, streaming,
 vault and publication paths remain unchanged.

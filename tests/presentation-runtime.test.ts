@@ -151,3 +151,35 @@ test('S2: secondary audit failure cannot reverse an atomically committed verific
     rmSync(harness.directory, { recursive: true, force: true });
   }
 });
+
+test('S3: holder relationship verifier receives the complete execution and credential scope', async () => {
+  const harness = await createPresentationHarness();
+  try {
+    await harness.holderCredentialStore.importCredential({
+      rawJson: await signedCredential({ issuer: harness.issuerIdentity, subject: harness.holderIdentity.did }),
+      mediaType: 'application/vc+ld+json', disclosure: 'public', identityRef: 'holder',
+    });
+    const signedRequest = await harness.verifierRequestManager.create({
+      context: harness.verifierContext, requiredCredentials: requestRequirements(harness.issuerIdentity.did),
+    });
+    const { presentation } = await harness.builder.create({ context: harness.holderContext, signedRequest });
+    let observed: Record<string, unknown> | undefined;
+    const verifier = new PresentationVerifier({
+      catalog: harness.verifierCatalog, sessions: harness.session, state: harness.verifierState,
+      policy: harness.policy, credentials: harness.credentialVerifier, holderKeys: harness.holderKeysResolver,
+      holderRelationship: { async verify(input) { observed = structuredClone(input) as unknown as Record<string, unknown>; return true; } },
+      audit: harness.verifierAudit,
+    });
+    const result = await verifier.verify({
+      context: harness.verifierContext, presentation, requestId: signedRequest.request.requestId,
+    });
+    assert.equal(result.decision, 'allow');
+    assert.equal(observed?.operation, harness.verifierContext.operation);
+    assert.equal(observed?.verifier, harness.verifierIdentity.did);
+    assert.equal((observed?.presentationCredentials as unknown[])?.length, 1);
+    assert.equal(observed?.purpose, harness.verifierContext.purpose);
+  } finally {
+    harness.verifierState.close(); harness.holderState.close();
+    rmSync(harness.directory, { recursive: true, force: true });
+  }
+});

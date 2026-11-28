@@ -8,5 +8,6 @@ export * from './builder.js';
 export * from './verifier.js';
 export * from './receipt.js';
 export * from './runtime.js';
+export * from './oan-trust.js';
 export * from './runtime-limits.js';
 export * from './rate-limit.js';

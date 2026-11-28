@@ -3,6 +3,7 @@
 import type {
   OanPresentationRequest,
   OanPresentationVerificationResult,
+  OanRequestBinding,
   OanVerifiablePresentation,
 } from '@openagenet/oan-sdk-ts/protocol-types';
 import type { CallerContext } from '../policy/index.js';
@@ -24,6 +25,12 @@ export interface CredentialVerificationEvidence {
   validFrom?: string;
   validUntil?: string;
   reasonCode?: string;
+  /** Populated by the production OAN trust adapter in step 3. Older/custom
+   * verifiers may omit it and retain the step-2 `not_checked` result. */
+  governance?: {
+    state: 'active' | 'suspended' | 'revoked' | 'unknown' | 'stale';
+    freshness: 'current' | 'stale' | 'unknown';
+  };
 }
 
 export interface CredentialVerifier {
@@ -134,6 +141,12 @@ export interface HolderRelationshipVerifier {
     credential: Readonly<Record<string, unknown>>;
     subject: string;
     purpose: string;
+    /** Step-3 execution scope. Implementations that validate delegation chains
+     * use these values to prevent operation or resource-scope expansion. */
+    operation?: string;
+    verifier?: string;
+    requestBinding?: Readonly<OanRequestBinding>;
+    presentationCredentials?: readonly Readonly<Record<string, unknown>>[];
   }): Promise<boolean>;
 }
 
