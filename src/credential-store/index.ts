@@ -1,4 +1,7 @@
 // Copyright (c) 2026 OpenAgenet contributors
+//
+// Initial author: JINLIANG XU
+// Email: jlxufly@gmail.com
 
 import { randomUUID } from 'node:crypto';
 import { canonicalJson, parsePreservedCredential, presentationDigest } from '@openagenet/oan-sdk-ts';

@@ -1,4 +1,7 @@
 // Copyright (c) 2026 OpenAgenet contributors
+//
+// Initial author: JINLIANG XU
+// Email: jlxufly@gmail.com
 
 import assert from 'node:assert/strict';
 import test from 'node:test';

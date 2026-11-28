@@ -1,4 +1,7 @@
 // Copyright (c) 2026 OpenAgenet contributors
+//
+// Initial author: JINLIANG XU
+// Email: jlxufly@gmail.com
 
 import { randomBytes, randomUUID } from 'node:crypto';
 import { decode as base58Decode, encode as base58Encode } from 'base58-universal';

@@ -1,4 +1,7 @@
 // Copyright (c) 2026 OpenAgenet contributors
+//
+// Initial author: JINLIANG XU
+// Email: jlxufly@gmail.com
 
 import type { CredentialVerificationEvidence, CredentialVerifier } from './types.js';
 
@@ -21,11 +24,6 @@ export interface OanTrustStateConfig {
 interface StatusResult { status: string; subjectDid?: string; issuerDid?: string; credentialId?: string; observedAt?: string }
 interface GovernanceResult { authorized?: boolean; governance_active?: boolean; status?: string; reason?: string; updated_at_ms?: number }
 
-/**
- * Composes the existing cryptographic credential verifier with live OAN
- * Registrar, Root and Trust Indexer state. It never treats a missing, stale or
- * malformed response as active and never follows redirects.
- */
 export class OanTrustCredentialVerifier implements CredentialVerifier {
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => number;
@@ -92,9 +90,6 @@ export class OanTrustCredentialVerifier implements CredentialVerifier {
     if (result.subjectDid !== subject || result.issuerDid !== issuer || (credentialId && result.credentialId !== credentialId)) {
       return { status: 'unknown' };
     }
-    // Registrar's existing endpoint exposes the successful Root admission
-    // workflow label. At this credential-status boundary that accepted state
-    // is the active lifecycle state; no other workflow label is promoted.
     if (result.status === 'resource-verified-and-queued') result.status = 'active';
     return result;
   }

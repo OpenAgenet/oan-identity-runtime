@@ -1,4 +1,7 @@
 // Copyright (c) 2026 OpenAgenet contributors
+//
+// Initial author: JINLIANG XU
+// Email: jlxufly@gmail.com
 
 import type { CallerContext } from '../policy/index.js';
 import { RuntimeError } from '../errors.js';

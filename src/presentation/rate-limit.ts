@@ -1,4 +1,7 @@
 // Copyright (c) 2026 OpenAgenet contributors
+//
+// Initial author: JINLIANG XU
+// Email: jlxufly@gmail.com
 
 import { RuntimeError } from '../errors.js';
 import type { PresentationOperationContext, PresentationRuntimeOperation } from './types.js';

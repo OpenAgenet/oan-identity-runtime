@@ -32,10 +32,6 @@ const host = new RuntimeHostVerifier(config.identityDid, signer, async did => {
   return peer;
 }, new SqliteReplayStore(config.replayPath ?? `${config.vaultPath}.replay.sqlite`));
 for (const session of sessions) await host.addVerifiedSession(session);
-// A production VP assembly owns credential storage, DID key resolution and the
-// live OAN trust adapter. It is loaded only from trusted local startup config;
-// network callers can never select or replace it. Omitting the module retains
-// the old Runtime behavior and reports presentation operations as unsupported.
 let presentation: ((caller:{callerId:string;tenantId?:string},frame:unknown)=>Promise<unknown>)|undefined;
 if (config.presentationHostModule !== undefined) {
   if (typeof config.presentationHostModule !== 'string' || !config.presentationHostModule) throw new Error('presentation_host_module_invalid');
