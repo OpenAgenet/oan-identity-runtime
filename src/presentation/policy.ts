@@ -103,7 +103,7 @@ export class RuntimePresentationPolicy {
   }
 }
 
-export type InfrastructureNodeRole = 'registrar' | 'discovery' | 'vc-issuer';
+export type InfrastructureNodeRole = 'registrar' | 'discovery' | 'vc_issuer';
 
 export interface InfrastructurePolicyBinding {
   callerId: string;
@@ -128,13 +128,13 @@ export function infrastructureAdmissionPolicyRules(
     purpose,
     protocol: binding.protocol,
     operation,
-    requiredCredentialTypes: [binding.role === 'vc-issuer'
+    requiredCredentialTypes: [binding.role === 'vc_issuer'
       ? 'OANVCIssuerAuthorizationCredential' : 'OANInfrastructureAuthorizationCredential'],
     requiredCredentialClaims: {
       OANInfrastructureAuthorizationCredential: [
         '/credentialSubject/id', '/credentialSubject/role', '/credentialSubject/endpoint',
         '/credentialSubject/authorizedDomains', '/credentialSubject/didDocumentHash',
-        ...(binding.role === 'vc-issuer' ? ['/credentialSubject/authorizedCredentialTypes'] : []),
+        ...(binding.role === 'vc_issuer' ? ['/credentialSubject/authorizedCredentialTypes'] : []),
       ],
       OANVCIssuerAuthorizationCredential: [
         '/credentialSubject/id', '/credentialSubject/role', '/credentialSubject/endpoint',
@@ -148,13 +148,13 @@ export function infrastructureAdmissionPolicyRules(
     infrastructureRole: binding.role,
     credentials: [
       {
-        type: binding.role === 'vc-issuer'
+        type: binding.role === 'vc_issuer'
           ? 'OANVCIssuerAuthorizationCredential' : 'OANInfrastructureAuthorizationCredential',
         allowedClaims: [
           '/credentialSubject/id', '/credentialSubject/role', '/credentialSubject/endpoint',
           '/credentialSubject/authorizedDomains', '/credentialSubject/didDocumentHash',
-          ...(binding.role === 'vc-issuer' ? ['/credentialSubject/authorizedCredentialTypes'] : []),
-          ...(binding.role === 'vc-issuer' ? [
+          ...(binding.role === 'vc_issuer' ? ['/credentialSubject/authorizedCredentialTypes'] : []),
+          ...(binding.role === 'vc_issuer' ? [
             '/credentialSubject/credentialStatusEndpoint',
             '/credentialSubject/governancePolicyHash',
           ] : []),

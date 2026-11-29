@@ -38,7 +38,7 @@ export interface CredentialVerificationEvidence {
 
 export interface InfrastructureAdmissionClaims {
   subjectDid: string;
-  role?: 'registrar' | 'discovery' | 'vc-issuer';
+  role?: 'registrar' | 'discovery' | 'vc_issuer';
   endpoint?: string;
   authorizedDomains?: string[];
   didDocumentStableHash?: string;

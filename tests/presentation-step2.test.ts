@@ -101,7 +101,7 @@ test('step2 infrastructure role policies require their complete role-specific cl
     '/credentialSubject/id', '/credentialSubject/role', '/credentialSubject/endpoint',
     '/credentialSubject/authorizedDomains', '/credentialSubject/didDocumentHash',
   ];
-  for (const role of ['registrar', 'discovery', 'vc-issuer'] as const) {
+  for (const role of ['registrar', 'discovery', 'vc_issuer'] as const) {
     for (const [purpose, operation] of [
       ['infrastructure-node-admission', 'infrastructure.admission.establish'],
       ['infrastructure-node-reauthentication', 'infrastructure.admission.refresh'],
@@ -114,7 +114,7 @@ test('step2 infrastructure role policies require their complete role-specific cl
       callerId: 'root-admission', tenantId: 'infrastructure', identityRef: 'root', peerDid,
       protocol: 'oan-infrastructure-admission', role,
     }]));
-    const claims = role === 'vc-issuer'
+    const claims = role === 'vc_issuer'
       ? [
         '/credentialSubject/id', '/credentialSubject/role', '/credentialSubject/endpoint',
         '/credentialSubject/didDocumentHash',
@@ -122,7 +122,7 @@ test('step2 infrastructure role policies require their complete role-specific cl
         '/credentialSubject/credentialStatusEndpoint',
         '/credentialSubject/governancePolicyHash',
       ] : commonClaims;
-    const credentialType = role === 'vc-issuer'
+    const credentialType = role === 'vc_issuer'
       ? 'OANVCIssuerAuthorizationCredential' : 'OANInfrastructureAuthorizationCredential';
     const request = {
       profile: 'oan-vp-request' as const, requestId: `request-${role}`, verifier: localDid,
@@ -212,7 +212,7 @@ test('step4 local Root trust adapter enforces the complete VC Issuer claim set',
   const nodeDid = 'did:oan:TEST:issuer';
   const claims = {
     subjectDid: nodeDid,
-    role: 'vc-issuer' as const,
+    role: 'vc_issuer' as const,
     endpoint: 'https://issuer.example/',
     didDocumentStableHash: `sha256:${'a'.repeat(64)}`,
     authorizedCredentialTypes: ['OANAuditResultCredential', 'OANQualificationCredential'],

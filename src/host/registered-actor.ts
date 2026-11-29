@@ -5,7 +5,7 @@
 import { readFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
-import { verifyIdentityEvidence, verifyPinnedRootPackage, canonicalJson, type OanSigner } from '@openagenet/oan-sdk-ts';
+import { verifyIdentityEvidence, verifyPinnedRootPackage, canonicalJson, ed25519PublicKeyMultibase, type OanSigner } from '@openagenet/oan-sdk-ts';
 import { EncryptedKeyProvider } from '../key-provider/encrypted.js';
 import { SqliteBlobStore } from '../store/sqlite.js';
 import { SqliteReplayStore } from '../session/index.js';
@@ -84,6 +84,18 @@ export async function openRegisteredActor(config: {
   const record = await vault.get(config.identityRef);
   if (record.did !== document.id) throw new Error('runtime_actor_did_mismatch');
   const signer: OanSigner = await keys.getSigner(record.keyRef);
+  const signerPublicKey = await signer.publicKey();
+  const presentationMethod = document.verificationMethod?.find((method: any) =>
+    method.type === 'Multikey' && method.controller === record.did && method.publicKeyJwk === undefined
+    && method.publicKeyMultibase === ed25519PublicKeyMultibase(signerPublicKey)
+    && document.assertionMethod?.includes(method.id));
+  if (!presentationMethod) throw new Error('runtime_actor_multikey_missing');
+  const presentationSigner: OanSigner = {
+    algorithm: signer.algorithm,
+    keyId: presentationMethod.id,
+    publicKey: () => signer.publicKey(),
+    signPreparedInput: input => signer.signPreparedInput(input),
+  };
   // Reopening a vault must validate current public evidence and key bindings,
   // rather than inheriting the previous process's import verdict.
   const verification = await new PinnedRootEvidenceVerifier(config.pins.anchor, new Date().toISOString(), evidenceMaxAgeMs,
@@ -159,12 +171,18 @@ export async function openRegisteredActor(config: {
       };
       const resolvePresentationKey = async (did: string, verificationMethod: string) => {
         const peer = await resolvePeer(did);
-        if (peer.verificationMethod !== verificationMethod) throw new Error('vp_holder_key_version_unknown');
+        const peerDocument = did === record.did ? document : (await config.resolvePackage(did)).didDocument;
+        const method = peerDocument?.verificationMethod?.find((entry: any) => entry.id === verificationMethod);
+        if (!method || method.type !== 'Multikey' || method.controller !== did || method.publicKeyJwk !== undefined
+          || !peerDocument.assertionMethod?.includes(verificationMethod)
+          || method.publicKeyMultibase !== ed25519PublicKeyMultibase(peer.publicKeyJwk as Record<string, unknown>)) {
+          throw new Error('vp_holder_key_version_unknown');
+        }
         return structuredClone(peer.publicKeyJwk) as Record<string, unknown>;
       };
       presentationHandler = await createPresentationHandler({ factoryVersion: '1', trustedHostCallers: [...options.callerIds],
         selfCheckIdentityRefs: [config.identityRef], trustedHostBindings: options.callerIds.map(callerId => ({ callerId, tenantId: caller.tenantId, identityRefs: [config.identityRef] })),
-        dependencies: { catalog: vault, keys: { resolve: ref => keys.getSigner(ref) }, sessions: host, state: presentationState,
+        dependencies: { catalog: vault, keys: { resolve: async () => presentationSigner }, sessions: host, state: presentationState,
           credentialVerifier, trustAdapter: { wrap: base => base },
           holderKeys: { resolve: input => resolvePresentationKey(input.holder, input.verificationMethod) },
           requestKeys: { resolve: input => resolvePresentationKey(input.verifier, input.verificationMethod) },

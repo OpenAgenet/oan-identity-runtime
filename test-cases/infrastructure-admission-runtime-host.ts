@@ -23,19 +23,31 @@ import {
   infrastructureAdmissionPolicyRules,
 } from '../src/index.js';
 
-const [role, identityPath, peerIdentityPath, socketPath, token, statePath, endpoint] = process.argv.slice(2);
+const [role, identityPath, peerIdentityPath, socketPath, token, statePath, endpoint, didDocumentStableHash] = process.argv.slice(2);
 if (!role || !identityPath || !peerIdentityPath || !socketPath || !token || !statePath || !endpoint
-  || !['root', 'registrar', 'discovery'].includes(role)) throw new Error('runtime_host_arguments_invalid');
+  || !/^sha256:[0-9a-f]{64}$/.test(didDocumentStableHash)
+  || !['root', 'registrar', 'discovery', 'vc-issuer'].includes(role)) throw new Error('runtime_host_arguments_invalid');
 
 const identity = JSON.parse(await readFile(identityPath, 'utf8'));
 const peers = await Promise.all(peerIdentityPath.split('|').map(async value => JSON.parse(await readFile(value, 'utf8'))));
 const peer = peers[0];
 const identityRef = role;
-const callerId = role === 'root' ? 'root-admission' : 'registrar-admission';
-const effectiveCallerId = role === 'discovery' ? 'discovery-admission' : callerId;
+const callerId = role === 'root' ? 'root-admission' : `${role}-admission`;
+const effectiveCallerId = callerId;
 const tenantId = 'infrastructure';
-const roleForIdentity = (value: Record<string, any>): 'registrar' | 'discovery' =>
-  value.didDocument?.oanMetadata?.resourceType === 'discovery_node' ? 'discovery' : 'registrar';
+const roleForIdentity = (value: Record<string, any>): 'registrar' | 'discovery' | 'vc_issuer' => {
+  const resourceType = value.didDocument?.oanMetadata?.resourceType;
+  if (resourceType === 'discovery_node') return 'discovery';
+  if (resourceType === 'vc_issuer_node') return 'vc_issuer';
+  return 'registrar';
+};
+const credentialMethod = (value: Record<string, any>) => {
+  const method = value.didDocument?.verificationMethod?.find((entry: Record<string, unknown>) =>
+    entry.type === 'Multikey' && entry.controller === value.did && entry.publicKeyJwk === undefined
+    && typeof entry.publicKeyMultibase === 'string' && value.didDocument.assertionMethod?.includes(entry.id));
+  if (!method) throw new Error('runtime_host_multikey_missing');
+  return String(method.id);
+};
 const catalog = new IdentityCatalog();
 await catalog.add({
   id: identityRef,
@@ -76,25 +88,36 @@ const credentialVerifier = {
     const types = Array.isArray(credential.type) ? credential.type.filter((value): value is string => typeof value === 'string') : [];
     const type = types.find(value => value !== 'VerifiableCredential') ?? '';
     const proof = credential.proof as Record<string, unknown> | undefined;
+    const subjectDid = typeof subject.id === 'string' ? subject.id : '';
+    const subjectIdentity = role === 'root' ? peers.find(value => value.did === subjectDid) : identity;
+    const expectedType = roleForIdentity(subjectIdentity ?? {}) === 'vc_issuer'
+      ? 'OANVCIssuerAuthorizationCredential'
+      : 'OANInfrastructureAuthorizationCredential';
     let signature: 'valid' | 'invalid' = 'invalid';
     try {
       if (issuer === (role === 'root' ? identity.did : peer.did)
-        && proof?.verificationMethod === `${issuer}#key-1`
+        && proof?.verificationMethod === credentialMethod(role === 'root' ? identity : peer)
+        && proof.type === 'DataIntegrityProof'
+        && proof.cryptosuite === 'eddsa-jcs-2022'
+        && proof.proofPurpose === 'assertionMethod'
+        && JSON.stringify(proof['@context']) === JSON.stringify(['https://www.w3.org/ns/credentials/v2', 'https://www.openagenet.xyz/ns/credentials'])
         && typeof proof.proofValue === 'string' && proof.proofValue.startsWith('z')) {
         const unsigned = structuredClone(credential) as Record<string, unknown>;
         delete unsigned.proof;
+        const proofConfig = structuredClone(proof);
+        delete proofConfig.proofValue;
+        const proofHash = createHash('sha256').update(canonicalJson(proofConfig)).digest();
+        const documentHash = createHash('sha256').update(canonicalJson(unsigned)).digest();
         const publicJwk = role === 'root' ? identity.publicKeyJwk : peer.publicKeyJwk;
         const key = await crypto.subtle.importKey('jwk', publicJwk as JsonWebKey, 'Ed25519', false, ['verify']);
         signature = await crypto.subtle.verify('Ed25519', key,
           new Uint8Array(base58Decode(String(proof.proofValue).slice(1))),
-          new TextEncoder().encode(canonicalJson(unsigned))) ? 'valid' : 'invalid';
+          new Uint8Array(Buffer.concat([proofHash, documentHash]))) ? 'valid' : 'invalid';
       }
     } catch { signature = 'invalid'; }
-    const status = (credential.credentialStatus as Record<string, unknown> | undefined)?.status === 'active'
+    const status = credential.credentialStatus && typeof credential.credentialStatus === 'object'
       ? 'active' as const : 'unknown' as const;
-    const subjectDid = typeof subject.id === 'string' ? subject.id : '';
-    const subjectIdentity = role === 'root' ? peers.find(value => value.did === subjectDid) : identity;
-    const valid = type === 'OANInfrastructureAuthorizationCredential' && issuer === (role === 'root' ? identity.did : peer.did)
+    const valid = type === expectedType && issuer === (role === 'root' ? identity.did : peer.did)
       && Boolean(subjectIdentity) && subjectDid === subjectIdentity?.did && signature === 'valid' && status === 'active';
     return {
       valid,
@@ -112,6 +135,11 @@ const credentialVerifier = {
         role: roleForIdentity(subjectIdentity),
         endpoint: typeof subject.endpoint === 'string' ? subject.endpoint : '',
         authorizedDomains: Array.isArray(subject.authorizedDomains) ? subject.authorizedDomains.map(String) : [],
+        ...(roleForIdentity(subjectIdentity) === 'vc_issuer' ? {
+          authorizedCredentialTypes: Array.isArray(subject.authorizedCredentialTypes) ? subject.authorizedCredentialTypes.map(String) : [],
+          credentialStatusEndpoint: typeof subject.credentialStatusEndpoint === 'string' ? subject.credentialStatusEndpoint : '',
+          governancePolicyHash: typeof subject.governancePolicyHash === 'string' ? subject.governancePolicyHash : '',
+        } : {}),
         didDocumentStableHash: typeof subject.didDocumentHash === 'string' ? subject.didDocumentHash : '',
         governanceVersion: 'local-test',
       } } : { reasonCode: 'vp_credential_invalid' }),
@@ -154,32 +182,60 @@ const handler = await createPresentationHandler({
 });
 
 if (role !== 'root') {
-  const rootSigner = await createJwkOanSigner(peer.verificationMethodId, peer.privateKeyJwk);
+  const rootSigner = await createJwkOanSigner(credentialMethod(peer), peer.privateKeyJwk);
   const issuedAt = new Date(Date.now() - 60_000).toISOString();
+  const credentialId = `urn:oan:local-test:${identity.did}`;
+  const nodeRole = roleForIdentity(identity);
+  const credentialType = nodeRole === 'vc_issuer'
+    ? 'OANVCIssuerAuthorizationCredential'
+    : 'OANInfrastructureAuthorizationCredential';
   const unsigned = {
-    id: `urn:oan:local-test:${identity.did}`,
-    '@context': ['https://www.w3.org/2018/credentials/v1', 'https://openagenet.xyz/did-oan-specs/v1'],
-    type: ['VerifiableCredential', 'OANInfrastructureAuthorizationCredential'],
+    id: credentialId,
+    '@context': ['https://www.w3.org/ns/credentials/v2', 'https://www.openagenet.xyz/ns/credentials'],
+    type: ['VerifiableCredential', credentialType],
     issuer: peer.did,
     validFrom: issuedAt,
     validUntil: new Date(Date.now() + 300_000).toISOString(),
     credentialSubject: {
       id: identity.did,
       role: roleForIdentity(identity),
+      subjectType: 'infrastructure_node',
+      resourceType: nodeRole === 'vc_issuer' ? 'vc_issuer_node' : `${nodeRole}_node`,
       endpoint,
-      authorizedDomains: identity.didDocument.oanMetadata?.authorizedDomains ?? ['*'],
-      didDocumentHash: `sha256:${createHash('sha256').update(canonicalJson(identity.didDocument)).digest('hex')}`,
+      ...(nodeRole === 'vc_issuer' ? {
+        authorizedDomains: [],
+        authorizedCredentialTypes: identity.didDocument.oanMetadata?.authorizedCredentialTypes ?? ['OANAuditResultCredential'],
+        credentialStatusEndpoint: identity.didDocument.oanMetadata?.credentialStatusEndpoint ?? `${endpoint.replace(/\/$/, '')}/credentials/status`,
+        governancePolicyHash: identity.didDocument.oanMetadata?.governancePolicyHash ?? `sha256:${'a'.repeat(64)}`,
+      } : { authorizedDomains: identity.didDocument.oanMetadata?.authorizedDomains ?? ['*'] }),
+      didDocumentHash: didDocumentStableHash,
     },
-    credentialStatus: { id: 'urn:oan:local-test:status', type: 'OANCredentialStatus', status: 'active' },
+    credentialStatus: {
+      id: 'urn:oan:local-test:status',
+      type: 'OANCredentialStatus',
+      credentialId,
+      subjectDid: identity.did,
+      issuerDid: peer.did,
+    },
+    credentialSchema: {
+      id: nodeRole === 'vc_issuer'
+        ? 'https://www.openagenet.xyz/schemas/infrastructure-admission/vc-issuer-authorization-credential'
+        : 'https://www.openagenet.xyz/schemas/credentials/OANInfrastructureAuthorizationCredential.json',
+      type: 'JsonSchema',
+    },
   };
-  const signature = await rootSigner.signPreparedInput(new TextEncoder().encode(canonicalJson(unsigned)));
-  const credential = { ...unsigned, proof: {
+  const proofConfig = {
+    '@context': ['https://www.w3.org/ns/credentials/v2', 'https://www.openagenet.xyz/ns/credentials'],
     type: 'DataIntegrityProof',
     cryptosuite: 'eddsa-jcs-2022',
-    verificationMethod: peer.verificationMethodId,
+    created: issuedAt,
+    verificationMethod: credentialMethod(peer),
     proofPurpose: 'assertionMethod',
-    proofValue: `z${base58Encode(new Uint8Array(signature))}`,
-  } };
+  };
+  const proofHash = createHash('sha256').update(canonicalJson(proofConfig)).digest();
+  const documentHash = createHash('sha256').update(canonicalJson(unsigned)).digest();
+  const signature = await rootSigner.signPreparedInput(new Uint8Array(Buffer.concat([proofHash, documentHash])));
+  const credential = { ...unsigned, proof: { ...proofConfig, proofValue: `z${base58Encode(new Uint8Array(signature))}` } };
   const imported = await handler({ callerId: effectiveCallerId, tenantId }, {
     schemaVersion: '1',
     requestId: 'local-infrastructure-credential-import',

@@ -266,7 +266,7 @@ function validateInfrastructureClaims(
     && typeof claims.endpoint === 'string' && validHttpsUrl(claims.endpoint, false)
     && typeof claims.didDocumentStableHash === 'string'
     && /^sha256:[0-9a-f]{64}$/.test(claims.didDocumentStableHash);
-  const issuerValid = claims?.role === 'vc-issuer'
+  const issuerValid = claims?.role === 'vc_issuer'
     && typesValid
     && typeof claims.credentialStatusEndpoint === 'string'
     && validHttpsUrl(claims.credentialStatusEndpoint, true)

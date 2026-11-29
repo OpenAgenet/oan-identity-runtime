@@ -15,7 +15,7 @@ export const PRESENTATION_CONTRACT = Object.freeze({
   schemas: Object.freeze([
     {
       url: 'https://www.openagenet.xyz/schemas/credentials/credential-common.schema.json',
-      digest: 'sha256:cec7c381a2f715dde7029f8f72b2b5d06f6ac3600b4c854d0e10c9eb017b7b32',
+      digest: 'sha256:2e5b371be790fb60b8c2c466bc2a2f4633651776e7f7a37258522ff7e46ccd8a',
     },
     {
       url: 'https://www.openagenet.xyz/schemas/credentials/OANAuditResultCredential.json',
@@ -47,7 +47,7 @@ export const PRESENTATION_CONTRACT = Object.freeze({
     },
     {
       url: 'https://www.openagenet.xyz/schemas/verifiable-presentation.json',
-      digest: 'sha256:903941b9683d228137fcbbcee00134b5df2518b73078201083c39ddf151b2cc8',
+      digest: 'sha256:33516850bb00513707871df04daabf09dbc5feec92e9b3140259d748a27c270a',
     },
     {
       url: 'https://www.openagenet.xyz/schemas/verification-result.json',
