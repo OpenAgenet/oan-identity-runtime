@@ -144,6 +144,68 @@ test('S2: versioned runtime facade reports capabilities and refuses unknown vers
   }
 });
 
+test('S2: Runtime exposes explicit atomic credential replacement without overloading import', async () => {
+  const harness = await createPresentationHarness();
+  const caller = { callerId: 'holder-host', tenantId: 'tenant-a' };
+  try {
+    const firstRaw = await signedCredential({
+      issuer: harness.issuerIdentity, subject: harness.holderIdentity.did, extraClaims: { generation: 1 },
+    });
+    const first = await harness.runtime.dispatch(caller, {
+      schemaVersion: '1', requestId: 'initial-import', operation: 'credential.import',
+      input: { rawJson: firstRaw, mediaType: 'application/vc+ld+json', disclosure: 'public', identityRef: 'holder' },
+    });
+    assert.equal(first.decision, 'allow');
+    const firstId = String((first.result as { id: string }).id);
+
+    const ordinaryRaw = await signedCredential({
+      issuer: harness.issuerIdentity, subject: harness.holderIdentity.did, extraClaims: { generation: 2 },
+    });
+    const ordinary = await harness.runtime.dispatch(caller, {
+      schemaVersion: '1', requestId: 'ordinary-import', operation: 'credential.import',
+      input: {
+        rawJson: ordinaryRaw, mediaType: 'application/vc+ld+json', disclosure: 'public',
+        identityRef: 'holder', replaceCredentialId: firstId,
+      },
+    });
+    assert.equal(ordinary.decision, 'allow');
+    assert(await harness.holderState.loadCredential(firstId));
+
+    const replacementRaw = await signedCredential({
+      issuer: harness.issuerIdentity, subject: harness.holderIdentity.did, extraClaims: { generation: 3 },
+    });
+    const replacement = await harness.runtime.dispatch(caller, {
+      schemaVersion: '1', requestId: 'explicit-replace', operation: 'credential.replace',
+      input: {
+        rawJson: replacementRaw, mediaType: 'application/vc+ld+json', disclosure: 'public',
+        identityRef: 'holder', replaceCredentialId: firstId,
+      },
+    });
+    assert.equal(replacement.decision, 'allow');
+    assert.equal(await harness.holderState.loadCredential(firstId), undefined);
+
+    const current = await harness.holderState.listCredentialMetadata();
+    const currentIds = current.map(value => value.id);
+    const invalidReplacementRaw = await signedCredential({
+      issuer: harness.issuerIdentity,
+      subject: 'did:oan:Abc12:123456789ABCDEFGHJKLMNPQRSTUVWXY',
+      extraClaims: { generation: 4 },
+    });
+    const rejected = await harness.runtime.dispatch(caller, {
+      schemaVersion: '1', requestId: 'invalid-replace', operation: 'credential.replace',
+      input: {
+        rawJson: invalidReplacementRaw, mediaType: 'application/vc+ld+json', disclosure: 'public',
+        identityRef: 'holder', replaceCredentialId: String((replacement.result as { id: string }).id),
+      },
+    });
+    assert.equal(rejected.decision, 'deny');
+    assert.deepEqual((await harness.holderState.listCredentialMetadata()).map(value => value.id), currentIds);
+  } finally {
+    harness.verifierState.close(); harness.holderState.close();
+    rmSync(harness.directory, { recursive: true, force: true });
+  }
+});
+
 test('S2: Runtime rate limiting is scoped and bounded by caller, tenant, peer and operation', async () => {
   const harness = await createPresentationHarness();
   let now = 1_000_000;

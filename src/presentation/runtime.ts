@@ -47,6 +47,7 @@ export class PresentationRuntime {
     const operations: PresentationRuntimeOperation[] = [
       'presentation.capabilities', 'presentation.request.create', 'presentation.request.verify', 'presentation.create',
       'presentation.verify', 'presentation.receipt.inspect', 'credential.list-metadata', 'credential.import',
+      'credential.replace',
     ];
     if (deps.selfCheck) operations.push('identity.self-check');
     const cryptosuites = [...new Set(deps.cryptosuites ?? ['eddsa-jcs-2022'])];
@@ -98,9 +99,20 @@ export class PresentationRuntime {
             rawJson: utf8String(input.rawJson, RUNTIME_MAX_PRESENTATION_BYTES), mediaType: string(input.mediaType),
             disclosure: enumValue(input.disclosure, ['public', 'restricted', 'prohibited']),
             identityRef: string(input.identityRef), quarantineInvalid: input.quarantineInvalid === true,
-            ...(input.replaceCredentialId === undefined ? {} : { replaceCredentialId: string(input.replaceCredentialId) }),
           });
           return { schemaVersion: '1', requestId, decision: metadata.trust === 'trusted' ? 'allow' : 'deny', result: metadata };
+        }
+        case 'credential.replace': {
+          const identityRef = string(input.identityRef);
+          this.requireTrustedIdentity(caller, identityRef);
+          const metadata = await this.deps.credentials.importCredential({
+            rawJson: utf8String(input.rawJson, RUNTIME_MAX_PRESENTATION_BYTES),
+            mediaType: string(input.mediaType),
+            disclosure: enumValue(input.disclosure, ['public', 'restricted', 'prohibited']),
+            identityRef,
+            replaceCredentialId: string(input.replaceCredentialId),
+          });
+          return { schemaVersion: '1', requestId, decision: 'allow', result: metadata };
         }
         case 'credential.list-metadata': {
           const identityRef = string(input.identityRef);

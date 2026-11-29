@@ -17,6 +17,7 @@ const credential = {
   issuer,
   validFrom: '2026-11-28T07:00:00.000Z',
   credentialSubject: { id: subject },
+  credentialStatus: { id: 'https://registrar.example/credentials/status-resource/status', type: 'OANCredentialStatus' },
 };
 const base: CredentialVerifier = { async verify() { return {
   valid:true, signature:'valid', issuerAuthorization:'unknown', status:'unknown',
@@ -30,7 +31,10 @@ function verifier(overrides: { health?:Record<string,unknown>; status?:Record<st
     const url = new URL(String(input)); calls.push(url.toString());
     let body: unknown;
     if (url.pathname.endsWith('/health')) body = overrides.health ?? {healthy:true,sequence_gap_detected:false,digest_gap_detected:false,last_sync_at_ms:now-1_000};
-    else if (url.pathname.endsWith('/status')) body = overrides.status ?? {issuerDid:issuer,credentialId,subjectDid:subject,status:'active'};
+    else if (url.pathname.endsWith('/status')) body = {
+      updatedAt:new Date(now-1_000).toISOString(),nextUpdate:new Date(now+30_000).toISOString(),
+      ...(overrides.status ?? {issuerDid:issuer,credentialId,subjectDid:subject,status:'active'}),
+    };
     else if (url.pathname.endsWith('/governance-active')) body = overrides.current ?? {authorized:true,status:'active'};
     else if (url.pathname.endsWith('/governance-at')) {const event=overrides.events?.[0]; body=event
       ? {authorized:event.subject_status_label==='active',status:event.subject_status_label}
@@ -45,11 +49,12 @@ function verifier(overrides: { health?:Record<string,unknown>; status?:Record<st
 }
 
 test('S3: live Registrar status and current/historical governance produce active current evidence', async()=>{
-  const {instance,calls}=verifier({status:{issuerDid:issuer,credentialId,subjectDid:subject,status:'resource-verified-and-queued'}});
+  const {instance,calls}=verifier({status:{issuerDid:issuer,credentialId,subjectDid:subject,state:'active',
+    updatedAt:new Date(now-1_000).toISOString(),nextUpdate:new Date(now+30_000).toISOString()}});
   const result=await instance.verify(credential,{purpose:'presentation',now});
   assert.equal(result.valid,true); assert.equal(result.status,'active'); assert.equal(result.issuerAuthorization,'valid');
   assert.deepEqual(result.governance,{state:'active',freshness:'current'});
-  assert.equal(calls.some(value=>value.includes('/resources/did%3Aoan%3AAGNT')),true);
+  assert.equal(calls.some(value=>value.includes('/credentials/status-resource/status')),true);
   assert.equal(calls.some(value=>value.includes(`/v1/subjects/1/${encodeURIComponent(issuer)}/governance-at?at_ms=`)),true);
 });
 
@@ -64,6 +69,14 @@ test('S3: Registrar status binding mismatch is unknown and never active', async(
   const {instance}=verifier({status:{issuerDid:issuer,credentialId,subjectDid:'did:oan:AGNT:other',status:'active'}});
   const result=await instance.verify(credential,{purpose:'presentation',now});
   assert.equal(result.valid,false); assert.equal(result.status,'unknown'); assert.equal(result.reasonCode,'vp_credential_status_unknown');
+});
+
+test('S3: expired independently referenced credential status fails closed', async()=>{
+  const {instance}=verifier({status:{issuerDid:issuer,credentialId,subjectDid:subject,state:'active',
+    updatedAt:new Date(now-60_000).toISOString(),nextUpdate:new Date(now-1).toISOString()}});
+  const result=await instance.verify(credential,{purpose:'presentation',now});
+  assert.equal(result.valid,false);assert.equal(result.status,'unknown');
+  assert.equal(result.reasonCode,'vp_credential_status_unknown');
 });
 
 test('S3: issuer missing authorization at issuance is rejected despite current authorization', async()=>{
@@ -108,12 +121,14 @@ test('S3: Root authorization credential uses Root status and the pinned Root iss
     type:'OANInfrastructureAuthorizationCredential',issuer:rootDid,subject:registrar}}};
   const fetchImpl:typeof fetch=async input=>{const url=new URL(String(input));let body:unknown;
     if(url.pathname.endsWith('/health'))body={healthy:true,sequence_gap_detected:false,digest_gap_detected:false,last_sync_at_ms:now-1000};
-    else if(url.pathname.endsWith('/v1/credentials/status')){rootStatusCalls+=1;body={issuerDid:rootDid,subjectDid:registrar,status:'active'}}
+    else if(url.pathname.endsWith('/credentials/status-root/status')){rootStatusCalls+=1;body={issuerDid:rootDid,subjectDid:registrar,state:'active',
+      updatedAt:new Date(now-1_000).toISOString(),nextUpdate:new Date(now+30_000).toISOString()}}
     else throw new Error(`unexpected_url:${url}`);return new Response(JSON.stringify(body),{status:200});};
   const instance=new OanTrustCredentialVerifier(infraBase,{registrarBaseUrl:'https://registrar.example/',rootBaseUrl:'https://root.example/',
     trustIndexerBaseUrl:'https://indexer.example/',rootDid,fetchImpl,now:()=>now,issuerAuthorizationMode:'both'});
   const result=await instance.verify({type:['VerifiableCredential','OANInfrastructureAuthorizationCredential'],issuer:rootDid,
-    credentialSubject:{id:registrar},validFrom:'2026-11-28T07:00:00Z'},{purpose:'presentation',now});
+    credentialSubject:{id:registrar},validFrom:'2026-11-28T07:00:00Z',
+    credentialStatus:{id:'https://root.example/credentials/status-root/status',type:'OANCredentialStatus'}},{purpose:'presentation',now});
   assert.equal(result.valid,true);assert.equal(rootStatusCalls,1);assert.deepEqual(result.governance,{state:'active',freshness:'current'});
 });
 

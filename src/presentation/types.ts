@@ -207,6 +207,7 @@ export interface PresentationRuntimeCapabilities {
 export type PresentationRuntimeOperation =
   | 'presentation.capabilities'
   | 'credential.import'
+  | 'credential.replace'
   | 'credential.list-metadata'
   | 'identity.self-check'
   | 'presentation.request.create'

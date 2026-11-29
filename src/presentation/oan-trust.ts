@@ -25,7 +25,7 @@ export interface OanTrustStateConfig {
   now?: () => number;
 }
 
-interface StatusResult { status: string; subjectDid?: string; issuerDid?: string; credentialId?: string; observedAt?: string }
+interface StatusResult { state?: string; status?: string; subjectDid?: string; issuerDid?: string; credentialId?: string; updatedAt?: string; nextUpdate?: string }
 interface GovernanceResult { authorized?: boolean; governance_active?: boolean; status?: string; reason?: string; updated_at_ms?: number }
 
 export class OanTrustCredentialVerifier implements CredentialVerifier {
@@ -60,17 +60,22 @@ export class OanTrustCredentialVerifier implements CredentialVerifier {
     const subject = cryptographic.subject;
     const issuer = cryptographic.issuer;
     const issuedAt = credentialTime(credential);
+    const statusReference = credentialStatusReference(credential);
 
     const [freshness, status, issuerAuthorization] = await Promise.all([
       this.indexerFreshness(),
       type.includes('OANResourceRegistrationCredential')
-        ? this.registrationStatus(subject, issuer, id)
+        ? statusReference
+          ? this.statusByReference(this.bases.registrar, statusReference, subject, issuer, id)
+          : this.registrationStatus(subject, issuer, id)
         : type.some(value => ['OANInfrastructureAuthorizationCredential', 'OANVCIssuerAuthorizationCredential'].includes(value))
-          ? this.rootCredentialStatus(subject, id)
-          : Promise.resolve({ status: cryptographic.status }),
+          ? statusReference
+            ? this.statusByReference(this.bases.root, statusReference, subject, this.config.rootDid, id)
+            : this.rootCredentialStatus(subject, id)
+          : Promise.resolve<StatusResult>({ status: cryptographic.status }),
       this.issuerAuthorization(issuer, type, issuedAt),
     ]);
-    const state = normalizeStatus(status.status);
+    const state = normalizeStatus(status.state ?? status.status ?? "unknown");
     const authorized = issuerAuthorization.authorized;
     const current = freshness === 'current';
     const valid = cryptographic.valid && state === 'active' && authorized && current;
@@ -103,6 +108,21 @@ export class OanTrustCredentialVerifier implements CredentialVerifier {
     if (credentialId) query.set('credential_id', credentialId);
     const result = await this.readJson<StatusResult>(this.bases.root, `v1/credentials/status?${query}`);
     return result.subjectDid === subject ? result : { status: 'unknown' };
+  }
+
+  private async statusByReference(base: URL, reference: string, subject: string, issuer: string,
+    credentialId?: string): Promise<StatusResult> {
+    const target = new URL(reference);
+    if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname)
+      || target.username || target.password || target.hash) throw new Error('vp_trust_url_escape');
+    const result = await this.readJson<StatusResult>(base, target.toString());
+    const updatedAt = Date.parse(result.updatedAt ?? '');
+    const nextUpdate = Date.parse(result.nextUpdate ?? '');
+    return result.subjectDid === subject && result.issuerDid === issuer
+      && (!credentialId || result.credentialId === credentialId)
+      && Number.isFinite(updatedAt) && Number.isFinite(nextUpdate)
+      && updatedAt <= this.now() + 300_000 && updatedAt < nextUpdate && nextUpdate > this.now()
+      ? result : { state: 'unknown' };
   }
 
   private async indexerFreshness(): Promise<'current'|'stale'|'unknown'> {
@@ -279,6 +299,10 @@ function trustedBase(value:string, allowLoopbackHttp:boolean):URL { const url=ne
     || (url.protocol!=='https:' && !(allowLoopbackHttp&&url.protocol==='http:'&&loopback))) throw new Error('vp_trust_config_invalid'); return url; }
 function bounded(value:number,min:number,max:number,code:string):number { if(!Number.isInteger(value)||value<min||value>max)throw new Error(code);return value; }
 function optionalString(value:unknown):string|undefined{return typeof value==='string'&&value?value:undefined}
+function credentialStatusReference(value:Readonly<Record<string,unknown>>):string|undefined{
+  const status=value.credentialStatus;
+  return status&&typeof status==='object'&&!Array.isArray(status)?optionalString((status as Record<string,unknown>).id):undefined;
+}
 function numberValue(value:unknown):number|undefined{return typeof value==='number'&&Number.isFinite(value)?value:undefined}
 function credentialTypes(value:Readonly<Record<string,unknown>>):string[]{return Array.isArray(value.type)?value.type.filter((v):v is string=>typeof v==='string'):[]}
 function credentialTime(value:Readonly<Record<string,unknown>>):number|undefined{const proof=value.proof;
