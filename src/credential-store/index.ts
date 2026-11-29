@@ -4,7 +4,7 @@
 // Email: jlxufly@gmail.com
 
 import { randomUUID } from 'node:crypto';
-import { canonicalJson, parsePreservedCredential, presentationDigest } from '@openagenet/oan-sdk-ts';
+import { canonicalJson, parsePreservedCredential, presentationDigest, validateCurrentCredentialStructure, validateOanCredentialSchemaBindings } from '@openagenet/oan-sdk-ts';
 import { OAN_VP_ERROR_CODES } from '@openagenet/oan-sdk-ts/protocol-types';
 import type { AuditSink } from '../audit/index.js';
 import { RuntimeError } from '../errors.js';
@@ -15,6 +15,8 @@ import type {
   PresentationStateStore,
   StoredCredential,
 } from '../presentation/types.js';
+
+export * from './archive.js';
 
 export interface CredentialImportOptions {
   rawJson: string;
@@ -37,6 +39,9 @@ export class RuntimeCredentialStore {
     const snapshot = structuredClone(options);
     try {
       const preserved = parsePreservedCredential(snapshot.rawJson, snapshot.mediaType);
+      if (preserved.representation === 'unsupported') throw new RuntimeError('vp_credential_invalid');
+      validateCurrentCredentialStructure(preserved.parsed);
+      validateOanCredentialSchemaBindings(preserved.parsed);
       rejectSecrets(preserved.parsed);
       const now = this.now();
       let evidence;

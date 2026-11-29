@@ -15,4 +15,5 @@ export * from './oan-trust.js';
 export * from './runtime-limits.js';
 export * from './rate-limit.js';
 export * from './host-factory.js';
+export * from './contract.js';
 export * from './postgres-state.js';

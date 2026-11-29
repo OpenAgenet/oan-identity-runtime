@@ -9,7 +9,6 @@ import { encode as base58Encode, decode as base58Decode } from 'base58-universal
 import {
   canonicalJson,
   createJwkOanSigner,
-  oanNativeCredentialEnvelopeAdapter,
 } from '@openagenet/oan-sdk-ts';
 import {
   createAuthenticatedRuntimeIpc,
@@ -105,8 +104,8 @@ const credentialVerifier = {
       type,
       issuer,
       subject: subjectDid,
-      validFrom: typeof credential.issuanceDate === 'string' ? credential.issuanceDate : undefined,
-      validUntil: typeof credential.expirationDate === 'string' ? credential.expirationDate : undefined,
+      validFrom: typeof credential.validFrom === 'string' ? credential.validFrom : undefined,
+      validUntil: typeof credential.validUntil === 'string' ? credential.validUntil : undefined,
       governance: { state: valid ? 'active' as const : 'unknown' as const, freshness: valid ? 'current' as const : 'unknown' as const },
       ...(valid ? { effectiveClaims: {
         subjectDid,
@@ -145,7 +144,6 @@ const handler = await createPresentationHandler({
     state,
     credentialVerifier,
     trustAdapter: { wrap: base => base },
-    representationAdapter: oanNativeCredentialEnvelopeAdapter,
     holderKeys: { resolve: input => resolveKey(input.holder, input.verificationMethod) },
     requestKeys: { resolve: input => resolveKey(input.verifier, input.verificationMethod) },
     holderRelationship: { async verify(input) { return input.holder === input.subject; } },
@@ -163,8 +161,8 @@ if (role !== 'root') {
     '@context': ['https://www.w3.org/2018/credentials/v1', 'https://openagenet.xyz/did-oan-specs/v1'],
     type: ['VerifiableCredential', 'OANInfrastructureAuthorizationCredential'],
     issuer: peer.did,
-    issuanceDate: issuedAt,
-    expirationDate: new Date(Date.now() + 300_000).toISOString(),
+    validFrom: issuedAt,
+    validUntil: new Date(Date.now() + 300_000).toISOString(),
     credentialSubject: {
       id: identity.did,
       role: roleForIdentity(identity),
@@ -177,7 +175,7 @@ if (role !== 'root') {
   const signature = await rootSigner.signPreparedInput(new TextEncoder().encode(canonicalJson(unsigned)));
   const credential = { ...unsigned, proof: {
     type: 'DataIntegrityProof',
-    cryptosuite: 'oan-eddsa-jcs-2026',
+    cryptosuite: 'eddsa-jcs-2022',
     verificationMethod: peer.verificationMethodId,
     proofPurpose: 'assertionMethod',
     proofValue: `z${base58Encode(new Uint8Array(signature))}`,

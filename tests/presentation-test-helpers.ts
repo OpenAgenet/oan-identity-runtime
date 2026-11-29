@@ -7,11 +7,13 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { decode as base58Decode, encode as base58Encode } from 'base58-universal';
+import { encode as base58Encode } from 'base58-universal';
 import {
   canonicalJson,
   createJwkOanSigner,
   createOanIdentityRecord,
+  signVerifiableCredential,
+  verifyVerifiableCredential,
   type OanSigner,
 } from '@openagenet/oan-sdk-ts';
 import {
@@ -148,7 +150,7 @@ export async function signedCredential(options: {
 }): Promise<string> {
   const signer = await createJwkOanSigner(options.issuer.verificationMethodId, options.issuer.privateKeyJwk);
   const unsigned = {
-    ...(options.nativeRepresentation ? {} : { '@context': ['https://www.w3.org/ns/credentials/v2'] }),
+    ...(options.nativeRepresentation ? {} : { '@context': ['https://www.w3.org/ns/credentials/v2', 'https://www.openagenet.xyz/ns/credentials'] }),
     id: `urn:uuid:${crypto.randomUUID()}`,
     type: ['VerifiableCredential', 'ExampleCredential'],
     issuer: options.issuer.did,
@@ -157,15 +159,15 @@ export async function signedCredential(options: {
     credentialSubject: { id: options.subject, ...(options.extraClaims ?? {}) },
     credentialStatus: { id: 'urn:status:test', type: 'TestStatus', status: options.status ?? 'active' },
   };
-  const signature = await signer.signPreparedInput(new TextEncoder().encode(canonicalJson(unsigned)));
-  return JSON.stringify({
-    ...unsigned,
-    proof: {
+  if (options.nativeRepresentation) {
+    const signature = await signer.signPreparedInput(new TextEncoder().encode(canonicalJson(unsigned)));
+    return JSON.stringify({ ...unsigned, proof: {
       type: 'DataIntegrityProof', cryptosuite: 'test-eddsa-jcs-2026',
       verificationMethod: options.issuer.verificationMethodId,
       proofPurpose: 'assertionMethod', proofValue: `z${base58Encode(new Uint8Array(signature))}`,
-    },
-  });
+    } });
+  }
+  return JSON.stringify(await signVerifiableCredential(unsigned, signer));
 }
 
 class TestCredentialVerifier implements CredentialVerifier {
@@ -191,11 +193,8 @@ class TestCredentialVerifier implements CredentialVerifier {
     try {
       if (publicJwk && proof?.verificationMethod === `${issuer}#key-1`
         && proof.proofPurpose === 'assertionMethod' && typeof proof.proofValue === 'string') {
-        const unsigned = structuredClone(credential) as Record<string, unknown>; delete unsigned.proof;
-        const key = await crypto.subtle.importKey('jwk', publicJwk as JsonWebKey, 'Ed25519', false, ['verify']);
-        signature = await crypto.subtle.verify('Ed25519', key,
-          new Uint8Array(base58Decode(proof.proofValue.slice(1))),
-          new TextEncoder().encode(canonicalJson(unsigned))) ? 'valid' : 'invalid';
+        await verifyVerifiableCredential(structuredClone(credential), publicJwk);
+        signature = 'valid';
       }
     } catch { signature = 'invalid'; }
     const rawStatus = (credential.credentialStatus as Record<string, unknown> | undefined)?.status;

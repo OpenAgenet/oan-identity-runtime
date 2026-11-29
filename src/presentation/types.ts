@@ -188,7 +188,12 @@ export interface PresentationRuntimeResponse<T = unknown> {
 export interface PresentationRuntimeCapabilities {
   schemaVersion: '1';
   apiVersion: '1.0';
-  profiles: readonly ['oan-vp-v1'];
+  profiles: readonly ['oan-vp'];
+  contractDigest: string;
+  contexts: readonly { url: string; digest: string }[];
+  schemas: readonly { url: string; digest: string }[];
+  mediaTypes: readonly ['application/vc', 'application/vp'];
+  representations: readonly ['json-ld-data-integrity'];
   cryptosuites: readonly string[];
   maxPresentationBytes: number;
   operations: readonly PresentationRuntimeOperation[];

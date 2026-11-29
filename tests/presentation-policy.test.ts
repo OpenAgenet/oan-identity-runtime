@@ -109,7 +109,7 @@ test('S2: versioned runtime facade reports capabilities and refuses unknown vers
       schemaVersion: '1', requestId: 'capability-1', operation: 'presentation.capabilities',
     });
     assert.equal(capability.decision, 'allow');
-    assert.deepEqual((capability.result as { profiles: string[] }).profiles, ['oan-vp-v1']);
+    assert.deepEqual((capability.result as { profiles: string[] }).profiles, ['oan-vp']);
     assert.equal((capability.result as { operations: string[] }).operations.includes('presentation.capabilities'), true);
     const unsupported = await harness.runtime.dispatch({ callerId: 'holder-host' }, {
       schemaVersion: '2', requestId: 'bad-version', operation: 'presentation.capabilities',

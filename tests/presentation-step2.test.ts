@@ -64,7 +64,7 @@ test('step2 infrastructure policy requires the authorization VC and never asks f
     peerDid, protocol: 'oan-infrastructure-admission', role: 'registrar',
   }]));
   const request = {
-    profile: 'oan-vp-request-v1' as const, requestId: 'request-1', verifier: localDid,
+    profile: 'oan-vp-request' as const, requestId: 'request-1', verifier: localDid,
     expectedHolder: peerDid, audience: peerDid, purpose: context.purpose,
     challenge: 'challenge', domain: `urn:oan:vp:${localDid}`,
     createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -125,7 +125,7 @@ test('step2 infrastructure role policies require their complete role-specific cl
     const credentialType = role === 'vc-issuer'
       ? 'OANVCIssuerAuthorizationCredential' : 'OANInfrastructureAuthorizationCredential';
     const request = {
-      profile: 'oan-vp-request-v1' as const, requestId: `request-${role}`, verifier: localDid,
+      profile: 'oan-vp-request' as const, requestId: `request-${role}`, verifier: localDid,
       expectedHolder: peerDid, audience: peerDid, purpose, challenge: 'challenge',
       domain: `urn:oan:vp:${localDid}`, createdAt: new Date().toISOString(),
       expiresAt: new Date(Date.now() + 60_000).toISOString(), sessionId: 'session-1',
@@ -370,13 +370,13 @@ function binding(requestId: string, challenge: string): StoredPresentationReques
     protocolVersion: '1.0', operation: 'infrastructure.admission.establish', sessionId: 'session-1',
     requestDigest: 'sha256:' + 'a'.repeat(64), challengeHash: 'sha256:' + challenge.padEnd(64, '0').slice(0, 64),
     expiresAt: Date.now() + 60_000, idempotencyKey: `idempotency-${requestId}`,
-    creationDigest: 'sha256:' + 'b'.repeat(64), cryptosuite: 'oan-eddsa-jcs-2026',
+    creationDigest: 'sha256:' + 'b'.repeat(64), cryptosuite: 'eddsa-jcs-2022',
     policyVersion: 'infrastructure-v1',
   };
 }
 
 function signed(requestId: string): any {
-  return { request: { requestId }, signature: { cryptosuite: 'oan-eddsa-jcs-2026' } };
+  return { request: { requestId }, signature: { cryptosuite: 'eddsa-jcs-2022' } };
 }
 
 function verificationReceipt(
@@ -384,12 +384,14 @@ function verificationReceipt(
 ): PersistedVerificationReceipt {
   return {
     receiptId, binding: value, result: {
-      schemaVersion: '1', decision: 'allow', errorCode: null,
-      representation: 'json-ld-data-integrity', cryptosuite: 'oan-eddsa-jcs-2026',
+      schemaVersion: '1', contractDigest: 'sha256:' + 'c'.repeat(64), decision: 'allow', errorCode: null,
+      representation: 'json-ld-data-integrity', cryptosuite: 'eddsa-jcs-2022',
       mediaType: 'application/vp', verifierVersion: 'test', caller: 'root', tenant: 'infrastructure',
       holder: value.peerDid, verifier: 'did:oan:TEST:root', requestId: value.requestId,
       sessionId: value.sessionId, operation: value.operation, presentationDigest: digest,
       presentation: { structure: 'valid', holderProof: 'valid', requestBinding: 'valid', replay: 'fresh' },
+      verification: { structure: 'valid', holderProof: 'valid', credentialProofs: 'valid' },
+      validation: { requestBinding: 'valid', replay: 'fresh', credentialStatus: 'valid', issuerAuthorization: 'valid', governance: 'valid', policy: 'valid' },
       credentials: [], governance: { state: 'active', freshness: 'current' },
       effectiveClaims: { subjectDid: value.peerDid, credentialTypes: [] }, receiptId,
       verifiedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),

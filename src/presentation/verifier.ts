@@ -7,12 +7,14 @@ import { randomUUID } from 'node:crypto';
 import {
   presentationDigest,
   requiredCredentialsSatisfied,
-  unwrapCredentialForVerification,
+  validateCurrentCredentialStructure,
+  validateOanCredentialSchemaBindings,
   validateVerifiablePresentationStructure,
   verifyPresentationBindings,
   verifyVerifiablePresentationProof,
 } from '@openagenet/oan-sdk-ts';
 import type { OanCredentialVerificationResult, OanPresentationVerificationResult } from '@openagenet/oan-sdk-ts/protocol-types';
+import { PRESENTATION_CONTRACT_DIGEST } from './contract.js';
 import { OAN_VP_ERROR_CODES } from '@openagenet/oan-sdk-ts/protocol-types';
 import type { IdentityRepository } from '../catalog/index.js';
 import type { SessionManager } from '../session/index.js';
@@ -79,7 +81,11 @@ export class PresentationVerifier {
       await verifyVerifiablePresentationProof(snapshot.presentation, publicJwk);
 
       const verificationCredentials = snapshot.presentation.verifiableCredential.map(credential => {
-        try { return unwrapCredentialForVerification(credential); }
+        try {
+          validateCurrentCredentialStructure(credential);
+          validateOanCredentialSchemaBindings(credential);
+          return structuredClone(credential);
+        }
         catch { throw new RuntimeError('vp_credential_invalid'); }
       });
 
@@ -144,7 +150,7 @@ export class PresentationVerifier {
         throw new RuntimeError('vp_policy_denied');
       }
       const result: OanPresentationVerificationResult = {
-        schemaVersion: '1', decision: 'allow', errorCode: null,
+        schemaVersion: '1', contractDigest: PRESENTATION_CONTRACT_DIGEST, decision: 'allow', errorCode: null,
         representation: 'json-ld-data-integrity', cryptosuite: proof.cryptosuite,
         mediaType: 'application/vp', verifierVersion: this.deps.verifierVersion ?? 'oan-identity-runtime/1.0.1',
         caller: snapshot.context.caller.callerId, tenant: snapshot.context.caller.tenantId ?? '',
@@ -155,6 +161,11 @@ export class PresentationVerifier {
           ? { requestBindingDigest: snapshot.presentation.presentationContext.requestBindingDigest } : {}),
         presentationDigest: verifiedPresentationDigest,
         presentation: { structure: 'valid', holderProof: 'valid', requestBinding: 'valid', replay: 'fresh' },
+        verification: { structure: 'valid', holderProof: 'valid', credentialProofs: 'valid' },
+        validation: {
+          requestBinding: 'valid', replay: 'fresh', credentialStatus: 'valid',
+          issuerAuthorization: 'valid', governance: 'valid', policy: 'valid',
+        },
         credentials: credentialResults,
         governance,
         effectiveClaims: {

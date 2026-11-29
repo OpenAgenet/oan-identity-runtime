@@ -19,6 +19,7 @@ import type {
 } from './types.js';
 import { RUNTIME_MAX_PRESENTATION_BYTES } from './runtime-limits.js';
 import { FixedWindowPresentationRateLimiter, type PresentationRateLimiter } from './rate-limit.js';
+import { PRESENTATION_CONTRACT, PRESENTATION_CONTRACT_DIGEST } from './contract.js';
 
 export class PresentationRuntime {
   private readonly rateLimiter: PresentationRateLimiter;
@@ -48,8 +49,8 @@ export class PresentationRuntime {
       'presentation.verify', 'presentation.receipt.inspect', 'credential.list-metadata', 'credential.import',
     ];
     if (deps.selfCheck) operations.push('identity.self-check');
-    const cryptosuites = [...new Set(deps.cryptosuites ?? ['oan-eddsa-jcs-2026'])];
-    if (cryptosuites.length === 0 || cryptosuites.some(value => !['oan-eddsa-jcs-2026', 'oan-sm2-sm3-jcs-2026'].includes(value))) {
+    const cryptosuites = [...new Set(deps.cryptosuites ?? ['eddsa-jcs-2022'])];
+    if (cryptosuites.length === 0 || cryptosuites.some(value => !['eddsa-jcs-2022', 'oan-sm2-sm3-jcs-2026'].includes(value))) {
       throw new RuntimeError('vp_profile_unsupported');
     }
     const maxPresentationBytes = deps.maxPresentationBytes ?? RUNTIME_MAX_PRESENTATION_BYTES;
@@ -59,7 +60,12 @@ export class PresentationRuntime {
       ? structuredClone(deps.storeCapabilities)
       : { kind: 'custom', shared: false, transactional: true };
     this.capabilities = Object.freeze({
-      schemaVersion: '1', apiVersion: '1.0', profiles: ['oan-vp-v1'] as const,
+      schemaVersion: '1', apiVersion: '1.0', profiles: ['oan-vp'] as const,
+      contractDigest: PRESENTATION_CONTRACT_DIGEST,
+      contexts: PRESENTATION_CONTRACT.contexts,
+      schemas: PRESENTATION_CONTRACT.schemas,
+      mediaTypes: PRESENTATION_CONTRACT.mediaTypes,
+      representations: PRESENTATION_CONTRACT.representations,
       cryptosuites: Object.freeze(cryptosuites),
       maxPresentationBytes,
       operations: Object.freeze(operations),

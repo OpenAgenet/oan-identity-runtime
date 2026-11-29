@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
-import { oanNativeCredentialEnvelopeAdapter, presentationRequestDigest } from '@openagenet/oan-sdk-ts';
+import { presentationRequestDigest } from '@openagenet/oan-sdk-ts';
 import { PresentationBuilder, PresentationVerifier } from '../src/index.js';
 import { createPresentationHarness, requestRequirements, signedCredential } from './presentation-test-helpers.js';
 
@@ -66,32 +66,14 @@ test('S2: two runtimes complete request, minimal selection, signing, verificatio
   }
 });
 
-test('S2: OAN native credential is enveloped for transport and unwrapped before full verification', async () => {
+test('S2: historical OAN credential cannot be wrapped into the current VP path', async () => {
   const harness = await createPresentationHarness();
   try {
-    await harness.holderCredentialStore.importCredential({
+    await assert.rejects(harness.holderCredentialStore.importCredential({
       rawJson: await signedCredential({ issuer: harness.issuerIdentity, subject: harness.holderIdentity.did, nativeRepresentation: true }),
       mediaType: 'application/json', disclosure: 'public', identityRef: 'holder',
-    });
-    const builder = new PresentationBuilder({
-      catalog: harness.holderCatalog, keys: harness.holderKeys, sessions: harness.session,
-      credentials: harness.holderCredentialStore, requests: harness.holderRequestManager,
-      policy: harness.policy, approval: harness.approval, holderRelationship: harness.holderRelationship,
-      representationAdapter: oanNativeCredentialEnvelopeAdapter, audit: harness.holderAudit,
-    });
-    const signedRequest = await harness.verifierRequestManager.create({
-      context: harness.verifierContext, requiredCredentials: requestRequirements(harness.issuerIdentity.did),
-    });
-    const created = await builder.create({ context: harness.holderContext, signedRequest });
-    assert.deepEqual(created.presentation.verifiableCredential[0]?.type, ['EnvelopedVerifiableCredential']);
-    assert.match(String(created.presentation.verifiableCredential[0]?.id), /^data:application\/oan-vc\+json;base64,/);
-    const result = await harness.verifier.verify({
-      context: harness.verifierContext, presentation: created.presentation,
-      requestId: signedRequest.request.requestId,
-    });
-    assert.equal(result.decision, 'allow');
-    assert.equal(result.credentials[0]?.type, 'ExampleCredential');
-    assert.equal(result.credentials[0]?.subject, harness.holderIdentity.did);
+    }), /vp_credential_invalid/);
+    assert.deepEqual(await harness.holderCredentialStore.listMetadata({ identityRef: 'holder' }), []);
   } finally {
     harness.verifierState.close(); harness.holderState.close();
     rmSync(harness.directory, { recursive: true, force: true });

@@ -11,7 +11,6 @@ import {
   presentationDigest,
   requiredCredentialsSatisfied,
   signVerifiablePresentation,
-  type CredentialRepresentationAdapter,
 } from '@openagenet/oan-sdk-ts';
 import type { IdentityRepository } from '../catalog/index.js';
 import type { OanCredentialRequirementItem } from '@openagenet/oan-sdk-ts/protocol-types';
@@ -43,7 +42,6 @@ export class PresentationBuilder {
     policy: RuntimePresentationPolicy;
     approval: PresentationApproval;
     holderRelationship: HolderRelationshipVerifier;
-    representationAdapter?: CredentialRepresentationAdapter;
     audit: AuditSink;
     now?: () => number;
     maxPresentationBytes?: number;
@@ -87,7 +85,7 @@ export class PresentationBuilder {
         && ['OANInfrastructureAuthorizationCredential', 'OANVCIssuerAuthorizationCredential']
           .includes(stored.type)
         && stored.subject !== identity.did) throw new RuntimeError('vp_holder_relationship_invalid');
-      const presented = await prepareCredentialForPresentation(preserved, this.deps.representationAdapter);
+      const presented = await prepareCredentialForPresentation(preserved);
       candidates.push({ stored, presented, matching: structuredClone(preserved.parsed) });
     }
     const selected = selectMinimal(request, candidates);

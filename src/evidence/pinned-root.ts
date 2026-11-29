@@ -10,7 +10,7 @@ export class PinnedRootEvidenceVerifier implements EvidenceVerifier {
   constructor(anchor: IdentityEvidencePolicy['anchor'], observedAt: string, maxAgeMs=86_400_000,
     options: Pick<IdentityEvidencePolicy,'registrar'|'requirePrivateVc'|'now'> = {}) {
     this.policy=structuredClone({...options,anchor,observedAt,maxAgeMs,registrar:undefined});
-    if(options.registrar){const {documentLoader,...config}=options.registrar;this.policy.registrar={...structuredClone(config),documentLoader};}
+    if(options.registrar)this.policy.registrar=structuredClone(options.registrar);
   }
   async verifyRegistration(input: Parameters<EvidenceVerifier['verifyRegistration']>[0]): Promise<IdentityVerificationReport> {
     if(input.trustAnchor.mode!=='pinned-root' || input.trustAnchor.rootDid!==this.policy.anchor.rootDid)

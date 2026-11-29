@@ -41,7 +41,11 @@ test('official presentation factory assembles actual capabilities and bounded se
     assert.deepEqual((capabilities.result as any).store, {
       kind: 'sqlite', shared: false, transactional: true,
     });
-    assert.deepEqual((capabilities.result as any).cryptosuites, ['oan-eddsa-jcs-2026']);
+    assert.deepEqual((capabilities.result as any).cryptosuites, ['eddsa-jcs-2022']);
+    assert.match((capabilities.result as any).contractDigest, /^sha256:[0-9a-f]{64}$/);
+    assert.equal((capabilities.result as any).contexts[0].url, 'https://www.openagenet.xyz/ns/credentials');
+    assert.deepEqual((capabilities.result as any).mediaTypes, ['application/vc', 'application/vp']);
+    assert.deepEqual((capabilities.result as any).representations, ['json-ld-data-integrity']);
     assert.equal((capabilities.result as any).operations.includes('identity.self-check'), true);
     const checked = await handler({ callerId: 'holder-host', tenantId: 'tenant-a' }, {
       schemaVersion: '1', requestId: 'self-check', operation: 'identity.self-check',

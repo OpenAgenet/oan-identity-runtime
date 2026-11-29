@@ -6,6 +6,7 @@
 import type { AuditSink } from '../audit/index.js';
 import type { IdentityRepository } from '../catalog/index.js';
 import { RuntimeCredentialStore } from '../credential-store/index.js';
+import { assertExecutableCredentialStore } from '../credential-store/archive.js';
 import type { SigningKeyResolver } from '../key-provider/index.js';
 import type { CallerContext } from '../policy/index.js';
 import type { SessionManager } from '../session/index.js';
@@ -26,7 +27,6 @@ import type {
   PresentationRuntimeResponse,
   PresentationStateStore,
 } from './types.js';
-import type { CredentialRepresentationAdapter } from '@openagenet/oan-sdk-ts';
 
 export const PRESENTATION_HOST_FACTORY_VERSION = '1' as const;
 
@@ -47,14 +47,13 @@ export interface PresentationHostDependencies {
   approval: PresentationApproval;
   policy: RuntimePresentationPolicy;
   audit: AuditSink;
-  representationAdapter?: CredentialRepresentationAdapter;
 }
 
 export interface PresentationHostFactoryConfig {
   factoryVersion: '1';
   dependencies: PresentationHostDependencies;
   trustedHostCallers: readonly string[];
-  cryptosuites?: readonly ('oan-eddsa-jcs-2026' | 'oan-sm2-sm3-jcs-2026')[];
+  cryptosuites?: readonly ('eddsa-jcs-2022' | 'oan-sm2-sm3-jcs-2026')[];
   maxPresentationBytes?: number;
   selfCheckIdentityRefs?: readonly string[];
   trustedHostBindings?: readonly {
@@ -79,6 +78,7 @@ export async function createPresentationHandler(
 ): Promise<PresentationHandler> {
   assertFactoryConfig(config);
   const deps = config.dependencies;
+  await assertExecutableCredentialStore(deps.state);
   const credentialVerifier = deps.trustAdapter.wrap(deps.credentialVerifier);
   if (!credentialVerifier || typeof credentialVerifier.verify !== 'function') {
     throw new RuntimeError('vp_factory_dependency_missing');
@@ -102,7 +102,6 @@ export async function createPresentationHandler(
     policy: deps.policy,
     approval: deps.approval,
     holderRelationship: deps.holderRelationship,
-    ...(deps.representationAdapter ? { representationAdapter: deps.representationAdapter } : {}),
     audit: deps.audit,
     ...(config.maxPresentationBytes === undefined
       ? {}
@@ -146,7 +145,7 @@ export async function createPresentationHandler(
     trustedHostIdentities: config.trustedHostBindings ?? config.trustedHostCallers.map(callerId => ({
       callerId, identityRefs: [...allowedSelfChecks],
     })),
-    cryptosuites: config.cryptosuites ?? ['oan-eddsa-jcs-2026'],
+    cryptosuites: config.cryptosuites ?? ['eddsa-jcs-2022'],
     storeCapabilities: deps.state.capabilities ?? {
       kind: 'custom', shared: false, transactional: true,
     },

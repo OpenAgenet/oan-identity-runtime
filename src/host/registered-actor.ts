@@ -5,7 +5,7 @@
 import { readFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
-import { oanNativeCredentialEnvelopeAdapter, verifyIdentityEvidence, verifyPinnedRootPackage, canonicalJson, type OanSigner } from '@openagenet/oan-sdk-ts';
+import { verifyIdentityEvidence, verifyPinnedRootPackage, canonicalJson, type OanSigner } from '@openagenet/oan-sdk-ts';
 import { EncryptedKeyProvider } from '../key-provider/encrypted.js';
 import { SqliteBlobStore } from '../store/sqlite.js';
 import { SqliteReplayStore } from '../session/index.js';
@@ -152,8 +152,7 @@ export async function openRegisteredActor(config: {
           return { valid, signature: passed('privateVc') ? 'valid' : 'invalid',
             issuerAuthorization: passed('registrationTrust') ? 'valid' : 'invalid', status: passed('registrationStatus') ? 'active' : 'unknown',
             type, issuer, subject,
-            ...(typeof credential.issuanceDate === 'string' ? { validFrom: credential.issuanceDate } : {}),
-            ...(typeof credential.expirationDate === 'string' ? { validUntil: credential.expirationDate } : {}),
+            ...(typeof credential.validUntil === 'string' ? { validUntil: credential.validUntil } : {}),
             governance: { state: valid ? 'active' : 'unknown', freshness: valid ? 'current' : 'unknown' },
             ...(!valid ? { reasonCode: 'vp_credential_invalid' } : {}) };
         },
@@ -166,7 +165,7 @@ export async function openRegisteredActor(config: {
       presentationHandler = await createPresentationHandler({ factoryVersion: '1', trustedHostCallers: [...options.callerIds],
         selfCheckIdentityRefs: [config.identityRef], trustedHostBindings: options.callerIds.map(callerId => ({ callerId, tenantId: caller.tenantId, identityRefs: [config.identityRef] })),
         dependencies: { catalog: vault, keys: { resolve: ref => keys.getSigner(ref) }, sessions: host, state: presentationState,
-          credentialVerifier, trustAdapter: { wrap: base => base }, representationAdapter: oanNativeCredentialEnvelopeAdapter,
+          credentialVerifier, trustAdapter: { wrap: base => base },
           holderKeys: { resolve: input => resolvePresentationKey(input.holder, input.verificationMethod) },
           requestKeys: { resolve: input => resolvePresentationKey(input.verifier, input.verificationMethod) },
           holderRelationship: { async verify(input) { return input.holder === input.subject; } },

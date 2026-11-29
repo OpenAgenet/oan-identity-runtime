@@ -45,7 +45,7 @@ if (config.presentationDependenciesModule !== undefined) {
     dependencies,
     trustedHostCallers: Array.isArray(config.presentationTrustedHostCallers)
       ? config.presentationTrustedHostCallers : [config.callerId],
-    cryptosuites: config.presentationCryptosuites ?? ['oan-eddsa-jcs-2026'],
+    cryptosuites: config.presentationCryptosuites ?? ['eddsa-jcs-2022'],
     selfCheckIdentityRefs: config.presentationSelfCheckIdentityRefs ?? [],
     ...(config.presentationTrustedHostBindings === undefined
       ? {} : { trustedHostBindings: config.presentationTrustedHostBindings }),

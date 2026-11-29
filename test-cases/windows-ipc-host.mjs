@@ -6,6 +6,7 @@ import { createAuthenticatedRuntimeIpc, listenAuthenticatedRuntimeIpc } from '..
 
 const [endpoint, token, callerId, tenantId] = process.argv.slice(2);
 if (!endpoint || !token || !callerId) throw new Error('fixture_configuration_invalid');
+const contractDigest = 'sha256:5d45167e897017f4c1f24bc7d200783bcd705045ef278197422b317acf68b24f';
 const server = createAuthenticatedRuntimeIpc({
   token, callerId, tenantId: tenantId === '-' ? undefined : tenantId,
   verify: async ({ audience, requestId, payloadDigest, callbackDid }) => ({
@@ -19,7 +20,7 @@ const server = createAuthenticatedRuntimeIpc({
       return {
         schemaVersion: '1', requestId: frame.requestId, decision: 'allow',
         result: {
-          schemaVersion: '1', profiles: ['oan-vp-v1'], cryptosuites: ['oan-eddsa-jcs-2026'],
+          schemaVersion: '1', contractDigest, profiles: ['oan-vp'], cryptosuites: ['eddsa-jcs-2022'],
           maxPresentationBytes: 196608, operations: ['presentation.verify'],
         },
       };
@@ -31,7 +32,7 @@ const server = createAuthenticatedRuntimeIpc({
     if (!input || !presentation || !context || typeof input.presentationRequestId !== 'string') throw new Error('vp_malformed');
     const receiptId = `receipt-${frame.requestId}`;
     const result = {
-      schemaVersion: '1', decision: 'allow', receiptId,
+      schemaVersion: '1', contractDigest, decision: 'allow', receiptId,
       requestId: input.presentationRequestId, holder: presentation.holder,
       verifier: context.verifier, caller: caller.callerId, tenant: caller.tenantId ?? '',
       sessionId: context.sessionId, operation: context.operation,

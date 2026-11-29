@@ -283,7 +283,7 @@ function numberValue(value:unknown):number|undefined{return typeof value==='numb
 function credentialTypes(value:Readonly<Record<string,unknown>>):string[]{return Array.isArray(value.type)?value.type.filter((v):v is string=>typeof v==='string'):[]}
 function credentialTime(value:Readonly<Record<string,unknown>>):number|undefined{const proof=value.proof;
   const proofCreated=proof&&typeof proof==='object'&&!Array.isArray(proof)?optionalString((proof as Record<string,unknown>).created):undefined;
-  for(const raw of [proofCreated,...['issuanceDate','issued','validFrom'].map(key=>optionalString(value[key]))]){
+  for(const raw of [proofCreated, optionalString(value.validFrom)]){
     if(raw){const parsed=Date.parse(raw);if(Number.isFinite(parsed))return parsed}}
   return undefined}
 function normalizeStatus(value:string):CredentialVerificationEvidence['status']{return ['active','suspended','revoked','expired'].includes(value)?value as CredentialVerificationEvidence['status']:'unknown'}
