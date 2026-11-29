@@ -35,6 +35,7 @@ const identityRef = role;
 const callerId = role === 'root' ? 'root-admission' : `${role}-admission`;
 const effectiveCallerId = callerId;
 const tenantId = 'infrastructure';
+const infrastructureCredentialLifetimeMs = 24 * 60 * 60 * 1000;
 const roleForIdentity = (value: Record<string, any>): 'registrar' | 'discovery' | 'vc_issuer' => {
   const resourceType = value.didDocument?.oanMetadata?.resourceType;
   if (resourceType === 'discovery_node') return 'discovery';
@@ -195,7 +196,7 @@ if (role !== 'root') {
     type: ['VerifiableCredential', credentialType],
     issuer: peer.did,
     validFrom: issuedAt,
-    validUntil: new Date(Date.now() + 300_000).toISOString(),
+    validUntil: new Date(Date.now() + infrastructureCredentialLifetimeMs).toISOString(),
     credentialSubject: {
       id: identity.did,
       role: roleForIdentity(identity),
