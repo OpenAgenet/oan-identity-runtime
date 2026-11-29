@@ -26,6 +26,7 @@ import type {
   PresentationRuntimeResponse,
   PresentationStateStore,
 } from './types.js';
+import type { CredentialRepresentationAdapter } from '@openagenet/oan-sdk-ts';
 
 export const PRESENTATION_HOST_FACTORY_VERSION = '1' as const;
 
@@ -46,6 +47,7 @@ export interface PresentationHostDependencies {
   approval: PresentationApproval;
   policy: RuntimePresentationPolicy;
   audit: AuditSink;
+  representationAdapter?: CredentialRepresentationAdapter;
 }
 
 export interface PresentationHostFactoryConfig {
@@ -100,6 +102,7 @@ export async function createPresentationHandler(
     policy: deps.policy,
     approval: deps.approval,
     holderRelationship: deps.holderRelationship,
+    ...(deps.representationAdapter ? { representationAdapter: deps.representationAdapter } : {}),
     audit: deps.audit,
     ...(config.maxPresentationBytes === undefined
       ? {}

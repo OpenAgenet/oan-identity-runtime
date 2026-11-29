@@ -85,7 +85,7 @@ export interface PresentationOperationContext {
   identityRef: string;
   peerDid: string;
   purpose: string;
-  protocol: 'http' | 'mcp' | 'a2a';
+  protocol: 'http' | 'mcp' | 'a2a' | 'oan-infrastructure-admission';
   protocolVersion?: string;
   operation: string;
   sessionId: string;

@@ -118,8 +118,8 @@ export function infrastructureAdmissionPolicyRules(
   bindings: readonly InfrastructurePolicyBinding[],
 ): PresentationPolicyRule[] {
   return bindings.flatMap(binding => [
-    ['infrastructure-node-admission', 'infrastructure.admission.connect'],
-    ['infrastructure-node-reauthentication', 'infrastructure.admission.reauthenticate'],
+    ['infrastructure-node-admission', 'infrastructure.admission.establish'],
+    ['infrastructure-node-reauthentication', 'infrastructure.admission.refresh'],
   ].map(([purpose, operation]) => ({
     callerId: binding.callerId,
     ...(binding.tenantId === undefined ? {} : { tenantId: binding.tenantId }),

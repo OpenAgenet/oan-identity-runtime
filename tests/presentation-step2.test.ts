@@ -53,7 +53,7 @@ test('step2 infrastructure policy requires the authorization VC and never asks f
   const context = {
     caller: { callerId: 'root-admission', tenantId: 'infrastructure' },
     identityRef: 'root', peerDid, purpose: 'infrastructure-node-admission',
-    protocol: 'http' as const, operation: 'infrastructure.admission.connect', sessionId: 'session-1',
+    protocol: 'oan-infrastructure-admission' as const, protocolVersion: '1.0', operation: 'infrastructure.admission.establish', sessionId: 'session-1',
   };
   const requiredClaims = [
     '/credentialSubject/id', '/credentialSubject/role', '/credentialSubject/endpoint',
@@ -61,14 +61,14 @@ test('step2 infrastructure policy requires the authorization VC and never asks f
   ];
   const policy = new RuntimePresentationPolicy(infrastructureAdmissionPolicyRules([{
     callerId: 'root-admission', tenantId: 'infrastructure', identityRef: 'root',
-    peerDid, protocol: 'http', role: 'registrar',
+    peerDid, protocol: 'oan-infrastructure-admission', role: 'registrar',
   }]));
   const request = {
     profile: 'oan-vp-request-v1' as const, requestId: 'request-1', verifier: localDid,
     expectedHolder: peerDid, audience: peerDid, purpose: context.purpose,
     challenge: 'challenge', domain: `urn:oan:vp:${localDid}`,
     createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
-    sessionId: context.sessionId, protocol: 'http', operation: context.operation,
+    sessionId: context.sessionId, protocol: 'oan-infrastructure-admission', protocolVersion: '1.0', operation: context.operation,
     requiredCredentials: [{
       type: 'OANInfrastructureAuthorizationCredential', trustedIssuers: [localDid],
       requiredClaims,
@@ -103,16 +103,16 @@ test('step2 infrastructure role policies require their complete role-specific cl
   ];
   for (const role of ['registrar', 'discovery', 'vc-issuer'] as const) {
     for (const [purpose, operation] of [
-      ['infrastructure-node-admission', 'infrastructure.admission.connect'],
-      ['infrastructure-node-reauthentication', 'infrastructure.admission.reauthenticate'],
+      ['infrastructure-node-admission', 'infrastructure.admission.establish'],
+      ['infrastructure-node-reauthentication', 'infrastructure.admission.refresh'],
     ] as const) {
     const context = {
       caller: { callerId: 'root-admission', tenantId: 'infrastructure' },
-      identityRef: 'root', peerDid, purpose, protocol: 'http' as const, operation, sessionId: 'session-1',
+      identityRef: 'root', peerDid, purpose, protocol: 'oan-infrastructure-admission' as const, protocolVersion: '1.0', operation, sessionId: 'session-1',
     };
     const policy = new RuntimePresentationPolicy(infrastructureAdmissionPolicyRules([{
       callerId: 'root-admission', tenantId: 'infrastructure', identityRef: 'root', peerDid,
-      protocol: 'http', role,
+      protocol: 'oan-infrastructure-admission', role,
     }]));
     const claims = role === 'vc-issuer'
       ? [
@@ -129,7 +129,7 @@ test('step2 infrastructure role policies require their complete role-specific cl
       expectedHolder: peerDid, audience: peerDid, purpose, challenge: 'challenge',
       domain: `urn:oan:vp:${localDid}`, createdAt: new Date().toISOString(),
       expiresAt: new Date(Date.now() + 60_000).toISOString(), sessionId: 'session-1',
-      protocol: 'http' as const, operation,
+      protocol: 'oan-infrastructure-admission' as const, protocolVersion: '1.0', operation,
       requiredCredentials: [{
         type: credentialType, trustedIssuers: [localDid], requiredClaims: claims,
       }], optionalCredentials: [],
@@ -366,8 +366,8 @@ test('step2 PostgreSQL store atomically consumes one challenge across two runtim
 function binding(requestId: string, challenge: string): StoredPresentationRequestBinding {
   return {
     requestId, caller: { callerId: 'root', tenantId: 'infrastructure' }, identityRef: 'root',
-    peerDid: 'did:oan:TEST:node', purpose: 'infrastructure-node-admission', protocol: 'http',
-    protocolVersion: '1.1', operation: 'infrastructure.admission.connect', sessionId: 'session-1',
+    peerDid: 'did:oan:TEST:node', purpose: 'infrastructure-node-admission', protocol: 'oan-infrastructure-admission',
+    protocolVersion: '1.0', operation: 'infrastructure.admission.establish', sessionId: 'session-1',
     requestDigest: 'sha256:' + 'a'.repeat(64), challengeHash: 'sha256:' + challenge.padEnd(64, '0').slice(0, 64),
     expiresAt: Date.now() + 60_000, idempotencyKey: `idempotency-${requestId}`,
     creationDigest: 'sha256:' + 'b'.repeat(64), cryptosuite: 'oan-eddsa-jcs-2026',

@@ -71,13 +71,17 @@ export function createActorNativeHttpFetch(options: Omit<NativeProofHttpOptions,
     did: string; tenantId?: string;
     resolvePeer(did: string): Promise<VerifiedPeer>;
     signRequest(proof: RuntimeHostSessionProof, requestId: string, rawBodyDigest: string, operation: string,
-      httpBinding: { method: string; target: string; mcpSessionId: string }): Promise<SignedMessage>;
+      httpBinding: { method: string; target: string; mcpSessionId: string },
+      vp?: { presentationRequestId: string; presentation: Record<string, unknown> }): Promise<SignedMessage>;
   };
   session: RuntimeHostSessionProof;
   /** Trusted adapter maps actual native requests to host-authorized operations. */
   operation: string | ((request: { method: string; target: string; body: Uint8Array; headers: Headers }) => string);
+  presentation?(request: { requestId: string; rawBodyDigest: string; method: string; target: string; body: Uint8Array;
+    headers: Headers; operation: string; sessionId: string; serviceRef: string; protocol: string; protocolVersion: string }):
+    Promise<{ presentationRequestId: string; presentation: Record<string, unknown> }>;
 }): typeof fetch {
-  const { actor, operation, ...rest } = options;
+  const { actor, operation, presentation, ...rest } = options;
   const session = structuredClone(options.session);
   if (session.scope.initiatorDid !== actor.did || !session.scope.responderDid
     || (typeof operation !== 'function' && (typeof operation !== 'string' || !operation.trim()))) throw new RuntimeError('invalid_native_proof_config');
@@ -87,8 +91,11 @@ export function createActorNativeHttpFetch(options: Omit<NativeProofHttpOptions,
     sign: async request => {
       const selected = typeof operation === 'function' ? operation({ ...request, body: new Uint8Array(request.body), headers: new Headers(request.headers) }) : operation;
       if (typeof selected !== 'string' || !selected.trim()) throw new RuntimeError('invalid_native_operation');
+      const vp = presentation ? await presentation({ ...request, body: new Uint8Array(request.body), headers: new Headers(request.headers),
+        operation: selected, sessionId: session.transcript[0].body.sessionId, serviceRef: session.scope.serviceRef,
+        protocol: session.scope.protocol, protocolVersion: session.scope.protocolVersion }) : undefined;
       const message = await signRequest(session, request.requestId, request.rawBodyDigest, selected,
-        { method: request.method, target: request.target, mcpSessionId: request.headers.get('mcp-session-id') ?? '' });
+        { method: request.method, target: request.target, mcpSessionId: request.headers.get('mcp-session-id') ?? '' }, vp);
       return { 'x-oan-request-id': request.requestId, 'x-oan-envelope': Buffer.from(JSON.stringify({
         targetResourceDid: session.scope.responderDid, sessionId: session.transcript[0].body.sessionId,
         ...(tenantId !== undefined ? { tenantId } : {}), message })).toString('base64url') };

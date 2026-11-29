@@ -3,8 +3,9 @@
 // Email: jlxufly@gmail.com
 
 import { readFile, mkdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
-import { verifyPinnedRootPackage, canonicalJson, type OanSigner } from '@openagenet/oan-sdk-ts';
+import { oanNativeCredentialEnvelopeAdapter, verifyIdentityEvidence, verifyPinnedRootPackage, canonicalJson, type OanSigner } from '@openagenet/oan-sdk-ts';
 import { EncryptedKeyProvider } from '../key-provider/encrypted.js';
 import { SqliteBlobStore } from '../store/sqlite.js';
 import { SqliteReplayStore } from '../session/index.js';
@@ -17,6 +18,10 @@ import { RuntimeHostVerifier, type RuntimeHostSessionProof } from './runtime-hos
 import { IdentityRuntime } from '../runtime.js';
 import { PolicyEngine, type PolicyRule } from '../policy/index.js';
 import { snapshotRequestScope, requireNativeHttpBinding } from './request-context.js';
+import { SqlitePresentationStateStore } from '../presentation/sqlite-state.js';
+import { createPresentationHandler, type PresentationHandler } from '../presentation/host-factory.js';
+import { RuntimePresentationPolicy, type PresentationPolicyRule } from '../presentation/policy.js';
+import type { CredentialVerificationEvidence } from '../presentation/types.js';
 
 /** Snapshot trusted configuration before registration I/O or caller mutation. */
 export function registeredActorPolicy(config: { identityRef: string; tenantId?: string; callerId?: string; policyRules?: readonly PolicyRule[] }) {
@@ -96,11 +101,14 @@ export async function openRegisteredActor(config: {
   const replay = new SqliteReplayStore(`${config.vaultPath}.replay`);
   const host = new RuntimeHostVerifier(record.did, signer, resolvePeer, replay, scoped ? requestScope : undefined);
   const handshake = new MutualHandshake(record.did, signer, resolvePeer);
+  let presentationState: SqlitePresentationStateStore | undefined;
+  let presentationHandler: PresentationHandler | undefined;
   return {
     did: record.did, tenantId: caller.tenantId, host, handshake, resolvePeer,
     async installSession(proof: RuntimeHostSessionProof) { return host.addVerifiedSession(proof); },
     async signRequest(proof: RuntimeHostSessionProof, requestId: string, rawBodyDigest: string, operation: string,
-      httpBinding?: { method: string; target: string; mcpSessionId: string }) {
+      httpBinding?: { method: string; target: string; mcpSessionId: string },
+      vp?: { presentationRequestId: string; presentation: Record<string, unknown> }) {
       if (requestScope.requireHttpBinding) requireNativeHttpBinding(httpBinding);
       const session = await host.addVerifiedSession(proof);
       const policy = policyConfig.forRequest(session.peerDid, proof.scope.protocol, operation);
@@ -111,9 +119,65 @@ export async function openRegisteredActor(config: {
         } }, audit: new MemoryAuditSink() });
       return runtime.signIntent(caller, { identityRef: config.identityRef, audienceDid: session.peerDid,
         purpose: 'request', protocol: proof.scope.protocol, protocolVersion: proof.scope.protocolVersion,
-        serviceRef: proof.scope.serviceRef, sessionId: session.id, requestId, operation, payload: { rawBodyDigest, ...(httpBinding ? { httpBinding } : {}), ...requestScope.requestContext, ...(scoped ? { ...(requestScope.runId ? { runId: requestScope.runId } : {}), tenantId: caller.tenantId } : {}) } });
+        serviceRef: proof.scope.serviceRef, sessionId: session.id, requestId, operation, payload: { rawBodyDigest, ...(httpBinding ? { httpBinding } : {}),
+          ...(vp ? { vp: structuredClone(vp) } : {}), ...requestScope.requestContext,
+          ...(scoped ? { ...(requestScope.runId ? { runId: requestScope.runId } : {}), tenantId: caller.tenantId } : {}) } });
     },
-    close() { keys.lock(); replay.close(); store.close(); },
+    async openPresentationHost(options: { callerIds: readonly string[]; rules: readonly PresentationPolicyRule[] }) {
+      if (presentationHandler) return presentationHandler;
+      if (!Array.isArray(options.callerIds) || options.callerIds.length === 0 || !Array.isArray(options.rules) || options.rules.length === 0) {
+        throw new Error('vp_factory_dependency_missing');
+      }
+      const stateKey = createHash('sha256').update(Buffer.from(config.masterKey)).update(record.did).digest();
+      presentationState = new SqlitePresentationStateStore(`${config.vaultPath}.presentation`, stateKey);
+      const audit = new MemoryAuditSink();
+      const credentialVerifier = {
+        async verify(credential: Readonly<Record<string, unknown>>, context: { purpose: 'import' | 'presentation'; now: number }): Promise<CredentialVerificationEvidence> {
+          const types = Array.isArray(credential.type) ? credential.type.filter((value): value is string => typeof value === 'string') : [];
+          const type = types.find(value => value !== 'VerifiableCredential') ?? '';
+          const issuer = typeof credential.issuer === 'string' ? credential.issuer : '';
+          const subjectValue = credential.credentialSubject;
+          const subject = subjectValue && typeof subjectValue === 'object' && !Array.isArray(subjectValue)
+            && typeof (subjectValue as Record<string, unknown>).id === 'string' ? String((subjectValue as Record<string, unknown>).id) : '';
+          if (type !== 'OANResourceRegistrationCredential' || !issuer || !subject) return {
+            valid: false, signature: 'invalid', issuerAuthorization: 'invalid', status: 'unknown', type, issuer, subject,
+            reasonCode: 'vp_credential_invalid',
+          };
+          const resourcePackage = subject === record.did ? config.resourcePackage : await config.resolvePackage(subject);
+          const report = await verifyIdentityEvidence({ expectedDid: subject, didDocument: resourcePackage.didDocument,
+            resourcePackage, registrationVc: credential }, { anchor: config.pins.anchor, registrar: config.pins.registrar,
+            observedAt: new Date(context.now).toISOString(), now: context.now, maxAgeMs: evidenceMaxAgeMs, requirePrivateVc: true });
+          const passed = (name: string) => report.checks.some(check => check.name === name && check.status === 'passed');
+          const valid = report.valid && passed('privateVc') && passed('registrationStatus');
+          return { valid, signature: passed('privateVc') ? 'valid' : 'invalid',
+            issuerAuthorization: passed('registrationTrust') ? 'valid' : 'invalid', status: passed('registrationStatus') ? 'active' : 'unknown',
+            type, issuer, subject,
+            ...(typeof credential.issuanceDate === 'string' ? { validFrom: credential.issuanceDate } : {}),
+            ...(typeof credential.expirationDate === 'string' ? { validUntil: credential.expirationDate } : {}),
+            governance: { state: valid ? 'active' : 'unknown', freshness: valid ? 'current' : 'unknown' },
+            ...(!valid ? { reasonCode: 'vp_credential_invalid' } : {}) };
+        },
+      };
+      const resolvePresentationKey = async (did: string, verificationMethod: string) => {
+        const peer = await resolvePeer(did);
+        if (peer.verificationMethod !== verificationMethod) throw new Error('vp_holder_key_version_unknown');
+        return structuredClone(peer.publicKeyJwk) as Record<string, unknown>;
+      };
+      presentationHandler = await createPresentationHandler({ factoryVersion: '1', trustedHostCallers: [...options.callerIds],
+        selfCheckIdentityRefs: [config.identityRef], trustedHostBindings: options.callerIds.map(callerId => ({ callerId, tenantId: caller.tenantId, identityRefs: [config.identityRef] })),
+        dependencies: { catalog: vault, keys: { resolve: ref => keys.getSigner(ref) }, sessions: host, state: presentationState,
+          credentialVerifier, trustAdapter: { wrap: base => base }, representationAdapter: oanNativeCredentialEnvelopeAdapter,
+          holderKeys: { resolve: input => resolvePresentationKey(input.holder, input.verificationMethod) },
+          requestKeys: { resolve: input => resolvePresentationKey(input.verifier, input.verificationMethod) },
+          holderRelationship: { async verify(input) { return input.holder === input.subject; } },
+          approval: { async approve() { return true; } }, policy: new RuntimePresentationPolicy(options.rules), audit } });
+      const imported = await presentationHandler({ callerId: options.callerIds[0]!, tenantId: caller.tenantId }, { schemaVersion: '1', requestId: `import-${createHash('sha256').update(record.did).digest('hex').slice(0, 24)}`,
+        operation: 'credential.import', input: { identityRef: config.identityRef, rawJson: await readFile(config.registrationVcPath, 'utf8'),
+          mediaType: 'application/json', disclosure: 'public', quarantineInvalid: false } });
+      if (imported.decision !== 'allow') throw new Error(imported.errorCode ?? 'vp_credential_invalid');
+      return presentationHandler;
+    },
+    close() { presentationState?.close(); keys.lock(); replay.close(); store.close(); },
   };
   } catch (error) { keys.lock(); store.close(); throw error; }
 }

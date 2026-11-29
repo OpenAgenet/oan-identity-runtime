@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import {
   presentationDigest,
   requiredCredentialsSatisfied,
+  unwrapCredentialForVerification,
   validateVerifiablePresentationStructure,
   verifyPresentationBindings,
   verifyVerifiablePresentationProof,
@@ -77,11 +78,16 @@ export class PresentationVerifier {
       } catch { throw new RuntimeError('vp_holder_key_version_unknown'); }
       await verifyVerifiablePresentationProof(snapshot.presentation, publicJwk);
 
+      const verificationCredentials = snapshot.presentation.verifiableCredential.map(credential => {
+        try { return unwrapCredentialForVerification(credential); }
+        catch { throw new RuntimeError('vp_credential_invalid'); }
+      });
+
       const credentialResults: OanCredentialVerificationResult[] = [];
       const infrastructureClaims: InfrastructureAdmissionClaims[] = [];
       let governance: OanPresentationVerificationResult['governance'] = { state: 'not_checked', freshness: 'not_checked' };
       let governanceChecked = true;
-      for (const credential of snapshot.presentation.verifiableCredential) {
+      for (const credential of verificationCredentials) {
         let evidence;
         try {
           evidence = await this.deps.credentials.verify(structuredClone(credential), { purpose: 'presentation', now });
@@ -111,7 +117,7 @@ export class PresentationVerifier {
             operation: stored.signed.request.operation,
             verifier: stored.signed.request.verifier,
             ...(stored.signed.request.requestBinding ? { requestBinding: stored.signed.request.requestBinding } : {}),
-            presentationCredentials: snapshot.presentation.verifiableCredential,
+            presentationCredentials: verificationCredentials,
           });
         } catch { throw new RuntimeError('vp_holder_relationship_invalid'); }
         if (!holderMatches) {
@@ -124,7 +130,7 @@ export class PresentationVerifier {
         if (evidence.effectiveClaims) infrastructureClaims.push(structuredClone(evidence.effectiveClaims));
       }
       if (governanceChecked && credentialResults.length > 0) governance = { state: 'active', freshness: 'current' };
-      if (!requiredCredentialsSatisfied(stored.signed.request, snapshot.presentation.verifiableCredential)) {
+      if (!requiredCredentialsSatisfied(stored.signed.request, verificationCredentials)) {
         throw new RuntimeError('vp_credential_missing');
       }
       const verifiedPresentationDigest = await presentationDigest(snapshot.presentation);

@@ -66,13 +66,19 @@ test('actor client composes headers with explicit session, tenant and native ope
   const { options, proof } = await fixture(); let signed = 0;
   const session = { scope: { initiatorDid: options.localDid, responderDid: options.peerDid, serviceRef: 'service', protocol: 'mcp', protocolVersion: '2025-11-25' }, transcript: [{ body: { sessionId: 'session' } }] } as any;
   const actor = { did: options.localDid, tenantId: 'user-workspace', resolvePeer: options.resolvePeer,
-    signRequest: async (received: any, id: string, bodyDigest: string, operation: string, binding: any) => {
+    signRequest: async (received: any, id: string, bodyDigest: string, operation: string, binding: any, vp: any) => {
       signed++; assert.equal(received.scope.responderDid, options.peerDid); assert.equal(bodyDigest, digest('input'));
       assert.equal(operation, 'tools/call'); assert.deepEqual(binding, { method: 'POST', target: '/native', mcpSessionId: 'native-session' });
+      assert.deepEqual(vp, { presentationRequestId: 'vp-request', presentation: { holder: options.localDid } });
       return { context: { requestId: id } } as any;
     } };
   const call = createActorNativeHttpFetch({ ...options, actor, session,
     operation: request => { assert.equal(Buffer.from(request.body).toString(), 'input'); return 'tools/call'; },
+    presentation: async request => {
+      assert.equal(request.rawBodyDigest, digest('input')); assert.equal(request.operation, 'tools/call');
+      assert.equal(request.sessionId, 'session'); assert.equal(request.serviceRef, 'service');
+      return { presentationRequestId: 'vp-request', presentation: { holder: options.localDid } };
+    },
     transport: async (_url, init) => {
       const headers = new Headers(init!.headers), envelope = JSON.parse(Buffer.from(headers.get('x-oan-envelope')!, 'base64url').toString());
       assert.equal(envelope.tenantId, 'user-workspace'); assert.equal(envelope.targetResourceDid, options.peerDid);

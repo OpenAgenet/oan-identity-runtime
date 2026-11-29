@@ -82,7 +82,7 @@ export class PresentationRequestManager {
     const request = createPresentationRequest({
       requestId: randomUUID(), verifier: identity.did,
       expectedHolder: snapshot.context.peerDid, purpose: snapshot.context.purpose,
-      challenge: randomBytes(32).toString('base64url'), domain: domainFor(identity.did),
+      challenge: randomBytes(32).toString('base64url'), domain: domainForRequest(snapshot.context, snapshot.requestBinding, identity.did),
       createdAt: new Date(now).toISOString(), expiresAt: new Date(now + lifetimeMs).toISOString(),
       sessionId: snapshot.context.sessionId, protocol: snapshot.context.protocol,
       protocolVersion: snapshot.context.protocolVersion, operation: snapshot.context.operation,
@@ -123,7 +123,7 @@ export class PresentationRequestManager {
     await requireSession(this.deps.sessions, contextSnapshot, identity.did, now);
     const request = parsePresentationRequest(snapshot.request);
     this.deps.policy.authorize(contextSnapshot, request, identity.did);
-    if (request.domain !== domainFor(request.verifier)) throw new RuntimeError('vp_audience_mismatch');
+    if (request.domain !== domainForRequest(contextSnapshot, request.requestBinding, request.verifier)) throw new RuntimeError('vp_audience_mismatch');
     if (Date.parse(request.createdAt) > now + 30_000 || Date.parse(request.expiresAt) <= now) throw new RuntimeError('vp_request_expired');
     if (snapshot.signature.type !== 'DataIntegrityProof'
       || snapshot.signature.proofPurpose !== 'authentication'
@@ -176,3 +176,12 @@ export async function assertSignerBinding(identity: Awaited<ReturnType<IdentityR
 }
 
 function domainFor(did: string): string { return `urn:oan:vp:${did}`; }
+
+function domainForRequest(context: PresentationOperationContext, binding: OanRequestBinding | undefined, did: string): string {
+  if (context.protocol !== 'oan-infrastructure-admission') return domainFor(did);
+  try {
+    const target = new URL(binding?.target ?? '');
+    if (!target.hostname || target.username || target.password || target.search || target.hash) throw new Error('invalid');
+    return target.port ? `${target.hostname.toLowerCase()}:${target.port}` : target.hostname.toLowerCase();
+  } catch { throw new RuntimeError('vp_malformed'); }
+}

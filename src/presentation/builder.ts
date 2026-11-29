@@ -68,7 +68,7 @@ export class PresentationBuilder {
     const eligible = (await this.deps.credentials.eligible(snapshot.context.identityRef))
       .filter(metadata => couldSatisfyRequest(metadata, request.requiredCredentials))
       .sort((left, right) => left.claimCount - right.claimCount || left.digest.localeCompare(right.digest));
-    const candidates: Array<{ stored: StoredCredential; presented: Record<string, unknown> }> = [];
+    const candidates: Array<{ stored: StoredCredential; presented: Record<string, unknown>; matching: Record<string, unknown> }> = [];
     const credentialIds = new Map<string, string>();
     for (const metadata of eligible) {
       const stored = await this.deps.credentials.load(metadata.id);
@@ -88,7 +88,7 @@ export class PresentationBuilder {
           .includes(stored.type)
         && stored.subject !== identity.did) throw new RuntimeError('vp_holder_relationship_invalid');
       const presented = await prepareCredentialForPresentation(preserved, this.deps.representationAdapter);
-      candidates.push({ stored, presented });
+      candidates.push({ stored, presented, matching: structuredClone(preserved.parsed) });
     }
     const selected = selectMinimal(request, candidates);
     if (!selected) throw new RuntimeError('vp_credential_missing');
@@ -149,17 +149,17 @@ function couldSatisfyRequest(
 
 function selectMinimal(
   request: SignedPresentationRequest['request'],
-  candidates: Array<{ stored: StoredCredential; presented: Record<string, unknown> }>,
+  candidates: Array<{ stored: StoredCredential; presented: Record<string, unknown>; matching: Record<string, unknown> }>,
 ) {
   const selected: typeof candidates = [];
   for (const candidate of candidates) {
     selected.push(candidate);
-    if (requiredCredentialsSatisfied(request, selected.map(item => item.presented))) break;
+    if (requiredCredentialsSatisfied(request, selected.map(item => item.matching))) break;
   }
-  if (!requiredCredentialsSatisfied(request, selected.map(item => item.presented))) return undefined;
+  if (!requiredCredentialsSatisfied(request, selected.map(item => item.matching))) return undefined;
   for (let index = selected.length - 1; index >= 0; index -= 1) {
     const without = selected.filter((_, candidateIndex) => candidateIndex !== index);
-    if (requiredCredentialsSatisfied(request, without.map(item => item.presented))) selected.splice(index, 1);
+    if (requiredCredentialsSatisfied(request, without.map(item => item.matching))) selected.splice(index, 1);
   }
   return selected;
 }

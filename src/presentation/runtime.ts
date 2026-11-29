@@ -170,7 +170,7 @@ function operationContext(caller: CallerContext, value: unknown): PresentationOp
   const input = record(value);
   return {
     caller: structuredClone(caller), identityRef: string(input.identityRef), peerDid: string(input.peerDid),
-    purpose: string(input.purpose), protocol: enumValue(input.protocol, ['http', 'mcp', 'a2a']),
+    purpose: string(input.purpose), protocol: enumValue(input.protocol, ['http', 'mcp', 'a2a', 'oan-infrastructure-admission']),
     ...(input.protocolVersion === undefined ? {} : { protocolVersion: string(input.protocolVersion) }),
     operation: string(input.operation), sessionId: string(input.sessionId),
   };

@@ -144,10 +144,11 @@ export async function signedCredential(options: {
   status?: 'active' | 'revoked' | 'suspended' | 'unknown';
   validFrom?: string;
   validUntil?: string;
+  nativeRepresentation?: boolean;
 }): Promise<string> {
   const signer = await createJwkOanSigner(options.issuer.verificationMethodId, options.issuer.privateKeyJwk);
   const unsigned = {
-    '@context': ['https://www.w3.org/ns/credentials/v2'],
+    ...(options.nativeRepresentation ? {} : { '@context': ['https://www.w3.org/ns/credentials/v2'] }),
     id: `urn:uuid:${crypto.randomUUID()}`,
     type: ['VerifiableCredential', 'ExampleCredential'],
     issuer: options.issuer.did,

@@ -86,6 +86,16 @@ export class RuntimeHostVerifier {
     return structuredClone(session);
   }
 
+  async requireAuthenticated(sessionId: string, localDid: string, peerDid: string): Promise<RuntimeHostSession> {
+    this.prune();
+    const session = this.sessions.get(sessionId);
+    if (!session || session.localDid !== localDid || session.peerDid !== peerDid
+      || session.state !== 'authenticated' || Date.parse(session.expiresAt) <= Date.now()) {
+      throw new RuntimeError('session_not_authenticated');
+    }
+    return structuredClone(session);
+  }
+
   async verify(input: { envelope: unknown; audience: string; requestId: string; payloadDigest: string; callbackDid?: string }): Promise<Record<string, unknown>> {
     this.prune();
     if (this.verifiedRequests.size >= 10000) throw new RuntimeError('request_capacity_exceeded');
