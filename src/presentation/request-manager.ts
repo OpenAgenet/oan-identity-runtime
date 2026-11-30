@@ -168,15 +168,15 @@ export async function requireSession(sessions: SessionManager, context: Presenta
 }
 
 export async function assertSignerBinding(identity: Awaited<ReturnType<IdentityRepository['get']>>, signer: Awaited<ReturnType<SigningKeyResolver['resolve']>>) {
-  const method = identity.didDocument.verificationMethod?.find(candidate => candidate.id === identity.verificationMethodId);
+  const method = identity.didDocument.verificationMethod?.find(candidate => candidate.id === signer.keyId);
   const publicJwk = await signer.publicKey();
   const methodJwk = method?.publicKeyJwk;
   const jwkMatches = methodJwk?.x === publicJwk.x && methodJwk?.crv === publicJwk.crv
     && methodJwk?.kty === publicJwk.kty;
   const multikeyMatches = method?.type === 'Multikey' && method.publicKeyJwk === undefined
     && method.publicKeyMultibase === ed25519PublicKeyMultibase(publicJwk);
-  if (signer.keyId !== identity.verificationMethodId || method?.controller !== identity.did
-    || !identity.didDocument.authentication?.includes(identity.verificationMethodId)
+  if (method?.controller !== identity.did
+    || !identity.didDocument.authentication?.includes(signer.keyId)
     || (!jwkMatches && !multikeyMatches) || 'd' in publicJwk) throw new RuntimeError('identity_key_binding_mismatch');
 }
 

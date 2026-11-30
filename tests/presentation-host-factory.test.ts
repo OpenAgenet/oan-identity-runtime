@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  assertSignerBinding,
   createPresentationHandler,
   PRESENTATION_HOST_FACTORY_VERSION,
 } from '../src/index.js';
@@ -157,6 +158,33 @@ test('official presentation factory fails startup self-check for a key outside a
       trustedHostCallers: ['holder-host'],
       selfCheckIdentityRefs: ['holder'],
     }), /identity_key_binding_mismatch/);
+  } finally {
+    harness.verifierState.close();
+    harness.holderState.close();
+  }
+});
+
+test('presentation signer may use an authenticated multikey alias of the primary signing key', async () => {
+  const harness = await createPresentationHarness();
+  try {
+    const identity = await harness.holderCatalog.get('holder');
+    const primary = await harness.holderKeys.resolve('holder-key', 'presentation');
+    const keyId = `${identity.did}#key-multikey`;
+    identity.didDocument.verificationMethod ??= [];
+    identity.didDocument.verificationMethod.push({
+      id: keyId,
+      type: 'Multikey',
+      controller: identity.did,
+      publicKeyMultibase: (await import('@openagenet/oan-sdk-ts')).ed25519PublicKeyMultibase(await primary.publicKey()),
+    });
+    identity.didDocument.authentication ??= [];
+    identity.didDocument.authentication.push(keyId);
+    await assertSignerBinding(identity, {
+      algorithm: primary.algorithm,
+      keyId,
+      publicKey: () => primary.publicKey(),
+      signPreparedInput: input => primary.signPreparedInput(input),
+    });
   } finally {
     harness.verifierState.close();
     harness.holderState.close();

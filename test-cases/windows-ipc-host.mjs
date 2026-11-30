@@ -6,7 +6,7 @@ import { createAuthenticatedRuntimeIpc, listenAuthenticatedRuntimeIpc } from '..
 
 const [endpoint, token, callerId, tenantId] = process.argv.slice(2);
 if (!endpoint || !token || !callerId) throw new Error('fixture_configuration_invalid');
-const contractDigest = 'sha256:5d45167e897017f4c1f24bc7d200783bcd705045ef278197422b317acf68b24f';
+const contractDigest = 'sha256:4ff5daca7315651ee433ddad62934a6188d7080b040d0e2317b80015b3e966c7';
 const server = createAuthenticatedRuntimeIpc({
   token, callerId, tenantId: tenantId === '-' ? undefined : tenantId,
   verify: async ({ audience, requestId, payloadDigest, callbackDid }) => ({
