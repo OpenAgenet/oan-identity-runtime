@@ -8,6 +8,7 @@ import type {
   CredentialVerifier,
   InfrastructureAdmissionClaims,
 } from './types.js';
+import { credentialIdDigest } from '@openagenet/oan-sdk-ts/governance';
 
 export type IssuerAuthorizationMode = 'at-issuance' | 'current' | 'both';
 
@@ -20,6 +21,7 @@ export interface OanTrustStateConfig {
   timeoutMs?: number;
   maxResponseBytes?: number;
   maxIndexerAgeMs?: number;
+  requireRevocationCheck?: boolean;
   allowLoopbackHttp?: boolean;
   fetchImpl?: typeof fetch;
   now?: () => number;
@@ -27,6 +29,18 @@ export interface OanTrustStateConfig {
 
 interface StatusResult { state?: string; status?: string; subjectDid?: string; issuerDid?: string; credentialId?: string; updatedAt?: string; nextUpdate?: string }
 interface GovernanceResult { authorized?: boolean; governance_active?: boolean; status?: string; reason?: string; updated_at_ms?: number }
+interface RevocationResult {
+  enabled?: boolean;
+  revoked?: boolean;
+  status?: string;
+  issuerDid?: string;
+  credentialIdDigest?: string;
+  issuerStateId?: string;
+  issuerSequence?: number;
+  checkpoint?: number;
+  transactionDigest?: string;
+  streamHealth?: string;
+}
 
 export class OanTrustCredentialVerifier implements CredentialVerifier {
   private readonly fetchImpl: typeof fetch;
@@ -35,6 +49,7 @@ export class OanTrustCredentialVerifier implements CredentialVerifier {
   private readonly maxResponseBytes: number;
   private readonly maxIndexerAgeMs: number;
   private readonly mode: IssuerAuthorizationMode;
+  private readonly requireRevocationCheck: boolean;
   private readonly bases: { registrar: URL; root: URL; indexer: URL };
 
   constructor(private readonly base: CredentialVerifier, private readonly config: OanTrustStateConfig) {
@@ -44,6 +59,7 @@ export class OanTrustCredentialVerifier implements CredentialVerifier {
     this.maxResponseBytes = bounded(config.maxResponseBytes ?? 64 * 1024, 1_024, 1024 * 1024, 'vp_trust_response_limit_invalid');
     this.maxIndexerAgeMs = bounded(config.maxIndexerAgeMs ?? 60_000, 1_000, 86_400_000, 'vp_trust_freshness_invalid');
     this.mode = config.issuerAuthorizationMode ?? 'both';
+    this.requireRevocationCheck = config.requireRevocationCheck === true;
     if (!['at-issuance', 'current', 'both'].includes(this.mode) || !config.rootDid) throw new Error('vp_trust_config_invalid');
     this.bases = {
       registrar: trustedBase(config.registrarBaseUrl, config.allowLoopbackHttp === true),
@@ -62,7 +78,7 @@ export class OanTrustCredentialVerifier implements CredentialVerifier {
     const issuedAt = credentialTime(credential);
     const statusReference = credentialStatusReference(credential);
 
-    const [freshness, status, issuerAuthorization] = await Promise.all([
+    const [freshness, status, issuerAuthorization, revocation] = await Promise.all([
       this.indexerFreshness(),
       type.includes('OANResourceRegistrationCredential')
         ? statusReference
@@ -74,24 +90,73 @@ export class OanTrustCredentialVerifier implements CredentialVerifier {
             : this.rootCredentialStatus(subject, id)
           : Promise.resolve<StatusResult>({ status: cryptographic.status }),
       this.issuerAuthorization(issuer, type, issuedAt),
+      this.requireRevocationCheck
+        ? this.revocationStatus(issuer, id)
+        : Promise.resolve<RevocationResult>({ enabled:false, revoked:false, status:'not_enabled', streamHealth:'not_enabled' }),
     ]);
     const state = normalizeStatus(status.state ?? status.status ?? "unknown");
     const authorized = issuerAuthorization.authorized;
     const current = freshness === 'current';
-    const valid = cryptographic.valid && state === 'active' && authorized && current;
+    const revocationCurrent = revocation.enabled !== true
+      || revocation.status === 'not_observed' && revocation.revoked === false && revocation.streamHealth === 'complete';
+    const revoked = revocation.enabled === true && revocation.revoked === true && revocation.status === 'revoked';
+    const valid = cryptographic.valid && state === 'active' && authorized && current && revocationCurrent && !revoked;
     return {
       ...cryptographic,
       valid,
-      status: state,
+      status: revoked ? 'revoked' : revocation.enabled === true && !revocationCurrent ? 'unknown' : state,
       issuerAuthorization: authorized ? 'valid' : issuerAuthorization.known ? 'invalid' : 'unknown',
       governance: {
         state: !current ? 'stale' : authorized ? 'active' : issuerAuthorization.state,
         freshness,
       },
-      ...(!valid ? { reasonCode: !current ? 'vp_governance_rejected'
+      revocation: {
+        enabled: revocation.enabled === true,
+        revoked,
+        health: revocationHealth(revocation.streamHealth),
+        ...(revocation.issuerStateId ? { issuerStateId:revocation.issuerStateId } : {}),
+        ...(revocation.checkpoint !== undefined ? { checkpoint:revocation.checkpoint } : {}),
+      },
+      ...(!valid ? { reasonCode: revoked ? 'vp_credential_revoked'
+        : revocation.enabled === true && !revocationCurrent ? 'vp_credential_status_unknown'
+        : !current ? 'vp_governance_rejected'
         : state !== 'active' ? statusReason(state)
         : issuerAuthorization.reason } : {}),
     };
+  }
+
+  private async revocationStatus(issuer: string, credentialId?: string): Promise<RevocationResult> {
+    const digest = credentialId ? await credentialIdDigest(issuer, credentialId) : '0'.repeat(64);
+    const query = new URLSearchParams({ issuer_did:issuer, credential_id_digest:digest });
+    try {
+      const value = await this.readJson<RevocationResult>(this.bases.indexer, `v1/revocations/check?${query}`);
+      if (value.issuerDid !== issuer || value.credentialIdDigest !== digest
+        || typeof value.enabled !== 'boolean' || typeof value.revoked !== 'boolean') {
+        throw new Error('vp_trust_revocation_response_invalid');
+      }
+      if (value.enabled !== true) {
+        if (value.revoked || value.status !== 'not_enabled' || value.streamHealth !== 'not_enabled') {
+          throw new Error('vp_trust_revocation_response_invalid');
+        }
+        return value;
+      }
+      if (!credentialId) return { ...value, revoked:false, status:'unknown', streamHealth:'incomplete' };
+      if (value.revoked === true && (value.status !== 'revoked' || !value.issuerStateId
+        || !Number.isSafeInteger(value.issuerSequence) || !Number.isSafeInteger(value.checkpoint))) {
+        throw new Error('vp_trust_revocation_response_invalid');
+      }
+      if (value.revoked === false && value.status === 'not_observed' && value.streamHealth !== 'complete') {
+        throw new Error('vp_trust_revocation_response_invalid');
+      }
+      if (!['revoked','not_observed','unknown'].includes(value.status ?? '')
+        || !['complete','incomplete','gap','stale'].includes(value.streamHealth ?? '')) {
+        throw new Error('vp_trust_revocation_response_invalid');
+      }
+      return value;
+    } catch {
+      return { enabled:true, revoked:false, status:'unknown', issuerDid:issuer,
+        credentialIdDigest:digest, streamHealth:'incomplete' };
+    }
   }
 
   private async registrationStatus(subject: string, issuer: string, credentialId?: string): Promise<StatusResult> {
@@ -313,3 +378,7 @@ function credentialTime(value:Readonly<Record<string,unknown>>):number|undefined
 function normalizeStatus(value:string):CredentialVerificationEvidence['status']{return ['active','suspended','revoked','expired'].includes(value)?value as CredentialVerificationEvidence['status']:'unknown'}
 function governanceState(value:string|undefined):'active'|'suspended'|'revoked'|'unknown'{return ['active','suspended','revoked'].includes(value??'')?value as 'active'|'suspended'|'revoked':'unknown'}
 function statusReason(status:CredentialVerificationEvidence['status']):string{return status==='revoked'?'vp_credential_revoked':status==='expired'?'vp_credential_expired':'vp_credential_status_unknown'}
+function revocationHealth(value:string|undefined):'complete'|'incomplete'|'gap'|'stale'|'not_enabled'{
+  return ['complete','incomplete','gap','stale','not_enabled'].includes(value??'')
+    ? value as 'complete'|'incomplete'|'gap'|'stale'|'not_enabled' : 'incomplete';
+}

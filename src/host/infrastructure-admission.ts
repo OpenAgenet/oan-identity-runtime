@@ -54,6 +54,7 @@ interface HostConfig {
   callerId: string;
   tenantId: string;
   maxIndexerAgeMs?: number;
+  requireRevocationCheck?: boolean;
 }
 
 const configPath = process.argv[2];
@@ -150,6 +151,7 @@ const trustVerifier = new OanTrustCredentialVerifier(baseCredentialVerifier, {
   rootDid: rootIdentity.did,
   issuerAuthorizationMode: 'current',
   maxIndexerAgeMs: config.maxIndexerAgeMs ?? 300_000,
+  requireRevocationCheck: config.requireRevocationCheck === true,
   allowLoopbackHttp: true,
 });
 const resolveKey = async (did: string, verificationMethod: string) => {
@@ -270,7 +272,8 @@ function validateConfig(value: HostConfig): void {
     || !value.identityPath || !value.rootIdentityPath || !Array.isArray(value.peers)
     || !value.socketPath || !value.statePath || !value.rootBaseUrl || !value.registrarBaseUrl
     || !value.trustIndexerBaseUrl || !value.callerId || !value.tenantId
-    || typeof value.token !== 'string' || value.token.length < 32) {
+    || typeof value.token !== 'string' || value.token.length < 32
+    || value.requireRevocationCheck !== undefined && typeof value.requireRevocationCheck !== 'boolean') {
     throw new Error('runtime_host_config_invalid');
   }
 }

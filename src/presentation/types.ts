@@ -33,6 +33,13 @@ export interface CredentialVerificationEvidence {
     state: 'active' | 'suspended' | 'revoked' | 'unknown' | 'stale';
     freshness: 'current' | 'stale' | 'unknown';
   };
+  revocation?: {
+    enabled: boolean;
+    revoked: boolean;
+    health: 'complete' | 'incomplete' | 'gap' | 'stale' | 'not_enabled';
+    issuerStateId?: string;
+    checkpoint?: number;
+  };
   effectiveClaims?: InfrastructureAdmissionClaims;
 }
 
