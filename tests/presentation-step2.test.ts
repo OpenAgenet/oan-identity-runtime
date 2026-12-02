@@ -175,6 +175,65 @@ test('step2 trusted credential replacement is atomic and idempotent import stays
   }
 });
 
+test('step2 concurrent credential readers observe one complete generation during replacement', async () => {
+  const harness = await createPresentationHarness();
+  try {
+    const firstRaw = await signedCredential({
+      issuer: harness.issuerIdentity, subject: harness.holderIdentity.did, extraClaims: { version: 1 },
+    });
+    const first = await harness.holderCredentialStore.importCredential({
+      rawJson: firstRaw, mediaType: 'application/vc+ld+json', disclosure: 'public', identityRef: 'holder',
+    });
+    const secondRaw = await signedCredential({
+      issuer: harness.issuerIdentity, subject: harness.holderIdentity.did, extraClaims: { version: 2 },
+    });
+    const replacement = harness.holderCredentialStore.importCredential({
+      rawJson: secondRaw, mediaType: 'application/vc+ld+json', disclosure: 'public', identityRef: 'holder',
+      replaceCredentialId: first.id,
+    });
+    const snapshots = await Promise.all(Array.from({ length: 32 }, async () =>
+      (await harness.holderState.listCredentialMetadata()).map(value => value.id)));
+    const second = await replacement;
+    for (const ids of snapshots) {
+      assert.equal(ids.length, 1);
+      assert([first.id, second.id].includes(ids[0]!));
+    }
+    assert.deepEqual((await harness.holderState.listCredentialMetadata()).map(value => value.id), [second.id]);
+  } finally {
+    harness.verifierState.close();
+    harness.holderState.close();
+  }
+});
+
+test('step2 running holder rejects a revoked generation and resumes with its replacement', async () => {
+  const harness = await createPresentationHarness();
+  try {
+    const first = await harness.holderCredentialStore.importCredential({
+      rawJson: await signedCredential({ issuer: harness.issuerIdentity, subject: harness.holderIdentity.did,
+        extraClaims: { generation: 1 } }),
+      mediaType: 'application/vc+ld+json', disclosure: 'public', identityRef: 'holder',
+    });
+    assert.deepEqual((await harness.holderCredentialStore.eligible('holder')).map(value => value.id), [first.id]);
+    harness.credentialVerifier.setStatus('revoked');
+    const revoked = await harness.holderCredentialStore.refresh(first.id);
+    assert.equal(revoked.status, 'revoked');
+    assert.equal(revoked.reasonCode, 'vp_credential_revoked');
+    assert.deepEqual(await harness.holderCredentialStore.eligible('holder'), []);
+    harness.credentialVerifier.setStatus();
+    const replacement = await harness.holderCredentialStore.importCredential({
+      rawJson: await signedCredential({ issuer: harness.issuerIdentity, subject: harness.holderIdentity.did,
+        extraClaims: { generation: 2 } }),
+      mediaType: 'application/vc+ld+json', disclosure: 'public', identityRef: 'holder',
+      replaceCredentialId: first.id,
+    });
+    assert.deepEqual((await harness.holderCredentialStore.eligible('holder')).map(value => value.id), [replacement.id]);
+    assert.equal(await harness.holderState.loadCredential(first.id), undefined);
+  } finally {
+    harness.verifierState.close();
+    harness.holderState.close();
+  }
+});
+
 test('step2 local Root trust adapter returns only validated infrastructure claims', async () => {
   const rootDid = 'did:oan:TEST:root';
   const nodeDid = 'did:oan:TEST:node';

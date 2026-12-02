@@ -22,6 +22,35 @@ import { SqlitePresentationStateStore } from '../presentation/sqlite-state.js';
 import { createPresentationHandler, type PresentationHandler } from '../presentation/host-factory.js';
 import { RuntimePresentationPolicy, type PresentationPolicyRule } from '../presentation/policy.js';
 import type { CredentialVerificationEvidence } from '../presentation/types.js';
+import type { IdentityVerificationReport } from '@openagenet/oan-sdk-ts/protocol-types';
+
+type RegistrationCredentialLiveStatus = 'active' | 'revoked' | 'expired' | 'unknown';
+
+export function registeredCredentialEvidence(credential: Readonly<Record<string, unknown>>,
+  report: IdentityVerificationReport, liveStatus: RegistrationCredentialLiveStatus): CredentialVerificationEvidence {
+  const types = Array.isArray(credential.type) ? credential.type.filter((value): value is string => typeof value === 'string') : [];
+  const type = types.find(value => value !== 'VerifiableCredential') ?? '';
+  const issuer = typeof credential.issuer === 'string' ? credential.issuer : '';
+  const subjectValue = credential.credentialSubject;
+  const subject = subjectValue && typeof subjectValue === 'object' && !Array.isArray(subjectValue)
+    && typeof (subjectValue as Record<string, unknown>).id === 'string' ? String((subjectValue as Record<string, unknown>).id) : '';
+  const passed = (name: string) => report.checks.some(check => check.name === name && check.status === 'passed');
+  const signature = passed('privateVc') ? 'valid' : 'invalid';
+  const issuerAuthorization = passed('registrationTrust') ? 'valid' : 'invalid';
+  const status = liveStatus;
+  const valid = report.valid && signature === 'valid' && issuerAuthorization === 'valid' && status === 'active';
+  const reasonCode = signature !== 'valid' ? 'vp_credential_invalid'
+    : issuerAuthorization !== 'valid' ? 'vp_issuer_untrusted'
+    : status === 'revoked' ? 'vp_credential_revoked'
+    : status === 'expired' ? 'vp_credential_expired'
+    : status !== 'active' ? 'vp_credential_status_unknown'
+    : !report.valid ? 'vp_credential_invalid' : undefined;
+  return { valid, signature, issuerAuthorization, status, type, issuer, subject,
+    ...(typeof credential.validUntil === 'string' ? { validUntil: credential.validUntil } : {}),
+    governance: { state: issuerAuthorization === 'valid' ? 'active' : 'unknown',
+      freshness: issuerAuthorization === 'valid' ? 'current' : 'unknown' },
+    ...(reasonCode ? { reasonCode } : {}) };
+}
 
 /** Snapshot trusted configuration before registration I/O or caller mutation. */
 export function registeredActorPolicy(config: { identityRef: string; tenantId?: string; callerId?: string; policyRules?: readonly PolicyRule[] }) {
@@ -58,6 +87,7 @@ export async function openRegisteredActor(config: {
   tenantId?: string;
   callerId?: string;
   policyRules?: readonly PolicyRule[];
+  credentialStatusFetch?: typeof fetch;
 }) {
   config = { ...config };
   const policyConfig = registeredActorPolicy(config), caller = policyConfig.caller;
@@ -159,14 +189,10 @@ export async function openRegisteredActor(config: {
           const report = await verifyIdentityEvidence({ expectedDid: subject, didDocument: resourcePackage.didDocument,
             resourcePackage, registrationVc: credential }, { anchor: config.pins.anchor, registrar: config.pins.registrar,
             observedAt: new Date(context.now).toISOString(), now: context.now, maxAgeMs: evidenceMaxAgeMs, requirePrivateVc: true });
-          const passed = (name: string) => report.checks.some(check => check.name === name && check.status === 'passed');
-          const valid = report.valid && passed('privateVc') && passed('registrationStatus');
-          return { valid, signature: passed('privateVc') ? 'valid' : 'invalid',
-            issuerAuthorization: passed('registrationTrust') ? 'valid' : 'invalid', status: passed('registrationStatus') ? 'active' : 'unknown',
-            type, issuer, subject,
-            ...(typeof credential.validUntil === 'string' ? { validUntil: credential.validUntil } : {}),
-            governance: { state: valid ? 'active' : 'unknown', freshness: valid ? 'current' : 'unknown' },
-            ...(!valid ? { reasonCode: 'vp_credential_invalid' } : {}) };
+          const liveStatus = await resolveRegistrationCredentialLiveStatus(credential, { issuer, subject,
+            credentialId: typeof credential.id === 'string' ? credential.id : '', now: context.now,
+            fetchImpl: config.credentialStatusFetch ?? fetch });
+          return registeredCredentialEvidence(credential, report, liveStatus);
         },
       };
       const resolvePresentationKey = async (did: string, verificationMethod: string) => {
@@ -197,6 +223,36 @@ export async function openRegisteredActor(config: {
     close() { presentationState?.close(); keys.lock(); replay.close(); store.close(); },
   };
   } catch (error) { keys.lock(); store.close(); throw error; }
+}
+
+export async function resolveRegistrationCredentialLiveStatus(credential: Readonly<Record<string, unknown>>, input: {
+  issuer: string; subject: string; credentialId: string; now: number; fetchImpl: typeof fetch;
+}): Promise<RegistrationCredentialLiveStatus> {
+  if (typeof credential.validUntil === 'string' && Date.parse(credential.validUntil) <= input.now) return 'expired';
+  const value = credential.credentialStatus;
+  const reference = value && typeof value === 'object' && !Array.isArray(value)
+    && typeof (value as Record<string, unknown>).id === 'string' ? String((value as Record<string, unknown>).id) : '';
+  if (!reference) return 'unknown';
+  let target: URL;
+  try { target = new URL(reference); } catch { return 'unknown'; }
+  if (!['https:', 'http:'].includes(target.protocol) || target.username || target.password || target.hash) return 'unknown';
+  try {
+    const response = await input.fetchImpl(target, { redirect: 'error', signal: AbortSignal.timeout(3_000),
+      headers: { accept: 'application/json' } });
+    if (!response.ok || !response.headers.get('content-type')?.toLowerCase().includes('application/json')
+      || Number(response.headers.get('content-length') ?? 0) > 65_536) return 'unknown';
+    const raw = await response.text();
+    if (Buffer.byteLength(raw, 'utf8') > 65_536) return 'unknown';
+    const status = JSON.parse(raw) as Record<string, unknown>;
+    if (status.issuerDid !== input.issuer || status.subjectDid !== input.subject
+      || status.credentialId !== input.credentialId) return 'unknown';
+    const updatedAt = Date.parse(String(status.updatedAt ?? ''));
+    const nextUpdate = Date.parse(String(status.nextUpdate ?? ''));
+    if (!Number.isFinite(updatedAt) || !Number.isFinite(nextUpdate)
+      || updatedAt > input.now + 300_000 || updatedAt >= nextUpdate || nextUpdate <= input.now) return 'unknown';
+    return ['active', 'revoked', 'expired'].includes(String(status.state))
+      ? status.state as RegistrationCredentialLiveStatus : 'unknown';
+  } catch { return 'unknown'; }
 }
 
 /** Transport-independent four-message exchange; callers transport only public messages. */
