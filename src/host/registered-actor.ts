@@ -237,7 +237,7 @@ export async function resolveRegistrationCredentialLiveStatus(credential: Readon
   try { target = new URL(reference); } catch { return 'unknown'; }
   if (!['https:', 'http:'].includes(target.protocol) || target.username || target.password || target.hash) return 'unknown';
   try {
-    const response = await input.fetchImpl(target, { redirect: 'error', signal: AbortSignal.timeout(3_000),
+    const response = await input.fetchImpl(target, { redirect: 'error', signal: AbortSignal.timeout(10_000),
       headers: { accept: 'application/json' } });
     if (!response.ok || !response.headers.get('content-type')?.toLowerCase().includes('application/json')
       || Number(response.headers.get('content-length') ?? 0) > 65_536) return 'unknown';

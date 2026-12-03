@@ -54,6 +54,27 @@ test('native proof client rejects missing, swapped, altered and wrong-kind respo
   }
 });
 
+test('native proof client preserves only allowlisted VP denials from an unsigned failed response', async () => {
+  const { options } = await fixture();
+  for (const [code, expected] of [
+    ['vp_credential_revoked', 'vp_credential_revoked'],
+    ['private_runtime_detail', 'response_proof_missing'],
+  ]) {
+    const call = createNativeProofHttpFetch({ ...options,
+      transport: async () => new Response(JSON.stringify({ error: code }), {
+        status: 502, headers: { 'content-type': 'application/json' },
+      }),
+    });
+    await assert.rejects(call(options.endpoint, { method: 'POST', body: 'input' }), new RegExp(expected));
+  }
+  const successWithoutProof = createNativeProofHttpFetch({ ...options,
+    transport: async () => new Response(JSON.stringify({ error: 'vp_credential_revoked' }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    }),
+  });
+  await assert.rejects(successWithoutProof(options.endpoint, { method: 'POST', body: 'input' }), /response_proof_missing/);
+});
+
 test('native proof client verifies terminal SSE then removes proof for the original SDK', async () => {
   const { options, proof } = await fixture(); const body = 'event: message\ndata: {}\n\n';
   const call = createNativeProofHttpFetch({ ...options,

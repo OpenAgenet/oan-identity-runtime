@@ -98,7 +98,7 @@ export class PresentationVerifier {
         try {
           evidence = await this.deps.credentials.verify(structuredClone(credential), { purpose: 'presentation', now });
         } catch { throw new RuntimeError('vp_credential_status_unknown'); }
-        if (!evidence.valid || evidence.signature !== 'valid') throw new RuntimeError('vp_credential_invalid');
+        if (evidence.signature !== 'valid') throw new RuntimeError('vp_credential_invalid');
         if (evidence.issuerAuthorization !== 'valid') throw new RuntimeError(
           evidence.reasonCode === 'vp_issuer_authorization_time_invalid'
             && (OAN_VP_ERROR_CODES as readonly string[]).includes(evidence.reasonCode)
@@ -113,6 +113,7 @@ export class PresentationVerifier {
             throw new RuntimeError('vp_governance_rejected');
           }
         }
+        if (!evidence.valid) throw new RuntimeError('vp_credential_invalid');
         let holderMatches = false;
         try {
           holderMatches = await this.deps.holderRelationship.verify({

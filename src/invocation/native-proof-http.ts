@@ -49,7 +49,21 @@ export function createNativeProofHttpFetch(options: NativeProofHttpOptions): typ
         const terminal = headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')
           ? splitNativeStreamProof(body)
           : { body, encodedProof: headers.get('x-oan-response-envelope') };
-        if (!requestDigest || !terminal.encodedProof) throw new RuntimeError('response_proof_missing');
+        if (!requestDigest || !terminal.encodedProof) {
+          if (status >= 400 && terminal.body.byteLength <= 4096) {
+            try {
+              const value = JSON.parse(Buffer.from(terminal.body).toString('utf8')) as Record<string, unknown>;
+              const code = typeof value.error === 'string' ? value.error : '';
+              if (['vp_credential_revoked', 'vp_credential_expired', 'vp_credential_status_unknown',
+                'vp_issuer_untrusted', 'vp_governance_rejected', 'vp_request_binding_mismatch'].includes(code)) {
+                throw new RuntimeError(code);
+              }
+            } catch (error) {
+              if (error instanceof RuntimeError) throw error;
+            }
+          }
+          throw new RuntimeError('response_proof_missing');
+        }
         const signed = await verifyNativeResponseProof({ encodedProof: terminal.encodedProof,
           responseBody: terminal.body, status,
           expected: { kind: config.responseProofKind, senderDid: config.peerDid, audienceDid: config.localDid,

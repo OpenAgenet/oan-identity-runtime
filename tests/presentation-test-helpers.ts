@@ -173,9 +173,11 @@ export async function signedCredential(options: {
 class TestCredentialVerifier implements CredentialVerifier {
   private statusOverride?: CredentialVerificationEvidence['status'];
   private issuerAuthorizationOverride?: CredentialVerificationEvidence['issuerAuthorization'];
+  private validOverride?: boolean;
   private failure?: Error;
   constructor(private readonly issuers: Map<string, Record<string, unknown>>) {}
   setStatus(status?: CredentialVerificationEvidence['status']): void { this.statusOverride = status; }
+  setValid(valid?: boolean): void { this.validOverride = valid; }
   setIssuerAuthorization(status?: CredentialVerificationEvidence['issuerAuthorization']): void {
     this.issuerAuthorizationOverride = status;
   }
@@ -201,7 +203,7 @@ class TestCredentialVerifier implements CredentialVerifier {
     const status = ['active', 'revoked', 'suspended', 'unknown'].includes(String(rawStatus))
       ? String(rawStatus) as CredentialVerificationEvidence['status'] : 'unknown';
     return {
-      valid: Boolean(type && issuer && subject), signature,
+      valid: this.validOverride ?? Boolean(type && issuer && subject), signature,
       issuerAuthorization: this.issuerAuthorizationOverride ?? (publicJwk ? 'valid' : 'invalid'),
       status: this.statusOverride ?? status, type, issuer, subject,
       validFrom: typeof credential.validFrom === 'string' ? credential.validFrom : undefined,

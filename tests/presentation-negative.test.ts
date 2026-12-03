@@ -77,6 +77,29 @@ test('S2: revoked VC is reported as revoked and cannot consume a valid request',
   }
 });
 
+test('S2: a trust verifier invalidates a remotely revoked VC with the lifecycle reason', async () => {
+  const harness = await createPresentationHarness();
+  try {
+    await harness.holderCredentialStore.importCredential({
+      rawJson: await signedCredential({ issuer: harness.issuerIdentity, subject: harness.holderIdentity.did }),
+      mediaType: 'application/vc+ld+json', disclosure: 'public', identityRef: 'holder',
+    });
+    const signedRequest = await harness.verifierRequestManager.create({
+      context: harness.verifierContext, requiredCredentials: requestRequirements(harness.issuerIdentity.did),
+    });
+    const presentation = await harness.builder.create({ context: harness.holderContext, signedRequest });
+    harness.credentialVerifier.setStatus('revoked');
+    harness.credentialVerifier.setValid(false);
+    await assert.rejects(harness.verifier.verify({
+      context: harness.verifierContext, presentation: presentation.presentation,
+      requestId: signedRequest.request.requestId,
+    }), /vp_credential_revoked/);
+  } finally {
+    harness.verifierState.close(); harness.holderState.close();
+    rmSync(harness.directory, { recursive: true, force: true });
+  }
+});
+
 test('S2: issuer authorization and unavailable status fail closed without consuming the request', async () => {
   const harness = await createPresentationHarness();
   try {

@@ -53,6 +53,13 @@ test('registered actor preserves live revoked, expired and unknown credential st
   }), 'active');
   assert.equal(await resolveRegistrationCredentialLiveStatus(credential, {
     issuer: credential.issuer, subject: credential.credentialSubject.id, credentialId: credential.id, now,
+    fetchImpl: (async () => {
+      await new Promise(resolve => setTimeout(resolve, 3_100));
+      return response('active');
+    }) as typeof fetch,
+  }), 'active');
+  assert.equal(await resolveRegistrationCredentialLiveStatus(credential, {
+    issuer: credential.issuer, subject: credential.credentialSubject.id, credentialId: credential.id, now,
     fetchImpl: (async () => response('active', { credentialId: 'urn:uuid:other' })) as typeof fetch,
   }), 'unknown');
   assert.equal(await resolveRegistrationCredentialLiveStatus(credential, {
