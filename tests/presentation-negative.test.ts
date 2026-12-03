@@ -100,6 +100,43 @@ test('S2: a trust verifier invalidates a remotely revoked VC with the lifecycle 
   }
 });
 
+test('S2: credential rejection priority remains deterministic when several checks fail', async () => {
+  const cases = [
+    { name: 'signature', signature: 'invalid', issuer: 'invalid', status: 'revoked', governance: { state: 'revoked', freshness: 'stale' }, valid: false, expected: 'vp_credential_invalid' },
+    { name: 'issuer', signature: 'valid', issuer: 'invalid', status: 'revoked', governance: { state: 'revoked', freshness: 'stale' }, valid: false, expected: 'vp_issuer_untrusted' },
+    { name: 'revoked', signature: 'valid', issuer: 'valid', status: 'revoked', governance: { state: 'revoked', freshness: 'stale' }, valid: false, expected: 'vp_credential_revoked' },
+    { name: 'expired', signature: 'valid', issuer: 'valid', status: 'expired', governance: { state: 'revoked', freshness: 'stale' }, valid: false, expected: 'vp_credential_expired' },
+    { name: 'unknown', signature: 'valid', issuer: 'valid', status: 'unknown', governance: { state: 'revoked', freshness: 'stale' }, valid: false, expected: 'vp_credential_status_unknown' },
+    { name: 'governance', signature: 'valid', issuer: 'valid', status: 'active', governance: { state: 'revoked', freshness: 'stale' }, valid: false, expected: 'vp_governance_rejected' },
+    { name: 'generic validity', signature: 'valid', issuer: 'valid', status: 'active', governance: { state: 'active', freshness: 'current' }, valid: false, expected: 'vp_credential_invalid' },
+  ] as const;
+  for (const item of cases) {
+    const harness = await createPresentationHarness();
+    try {
+      await harness.holderCredentialStore.importCredential({
+        rawJson: await signedCredential({ issuer: harness.issuerIdentity, subject: harness.holderIdentity.did }),
+        mediaType: 'application/vc+ld+json', disclosure: 'public', identityRef: 'holder',
+      });
+      const signedRequest = await harness.verifierRequestManager.create({
+        context: harness.verifierContext, requiredCredentials: requestRequirements(harness.issuerIdentity.did),
+      });
+      const presentation = await harness.builder.create({ context: harness.holderContext, signedRequest });
+      harness.credentialVerifier.setSignature(item.signature);
+      harness.credentialVerifier.setIssuerAuthorization(item.issuer);
+      harness.credentialVerifier.setStatus(item.status);
+      harness.credentialVerifier.setGovernance(item.governance);
+      harness.credentialVerifier.setValid(item.valid);
+      await assert.rejects(harness.verifier.verify({
+        context: harness.verifierContext, presentation: presentation.presentation,
+        requestId: signedRequest.request.requestId,
+      }), new RegExp(item.expected), item.name);
+    } finally {
+      harness.verifierState.close(); harness.holderState.close();
+      rmSync(harness.directory, { recursive: true, force: true });
+    }
+  }
+});
+
 test('S2: issuer authorization and unavailable status fail closed without consuming the request', async () => {
   const harness = await createPresentationHarness();
   try {

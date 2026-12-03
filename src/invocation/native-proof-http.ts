@@ -50,10 +50,12 @@ export function createNativeProofHttpFetch(options: NativeProofHttpOptions): typ
           ? splitNativeStreamProof(body)
           : { body, encodedProof: headers.get('x-oan-response-envelope') };
         if (!requestDigest || !terminal.encodedProof) {
-          if (status >= 400 && terminal.body.byteLength <= 4096) {
+          const contentType = headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+          if (status >= 400 && terminal.body.byteLength <= 4096 && contentType === 'application/json') {
             try {
               const value = JSON.parse(Buffer.from(terminal.body).toString('utf8')) as Record<string, unknown>;
-              const code = typeof value.error === 'string' ? value.error : '';
+              const code = value && typeof value === 'object' && !Array.isArray(value)
+                && Object.keys(value).length === 1 && typeof value.error === 'string' ? value.error : '';
               if (['vp_credential_revoked', 'vp_credential_expired', 'vp_credential_status_unknown',
                 'vp_issuer_untrusted', 'vp_governance_rejected', 'vp_request_binding_mismatch'].includes(code)) {
                 throw new RuntimeError(code);

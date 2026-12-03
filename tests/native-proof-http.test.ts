@@ -56,16 +56,26 @@ test('native proof client rejects missing, swapped, altered and wrong-kind respo
 
 test('native proof client preserves only allowlisted VP denials from an unsigned failed response', async () => {
   const { options } = await fixture();
-  for (const [code, expected] of [
-    ['vp_credential_revoked', 'vp_credential_revoked'],
-    ['private_runtime_detail', 'response_proof_missing'],
-  ]) {
+  const publicCodes = ['vp_credential_revoked', 'vp_credential_expired', 'vp_credential_status_unknown',
+    'vp_issuer_untrusted', 'vp_governance_rejected', 'vp_request_binding_mismatch'];
+  for (const code of publicCodes) {
     const call = createNativeProofHttpFetch({ ...options,
       transport: async () => new Response(JSON.stringify({ error: code }), {
         status: 502, headers: { 'content-type': 'application/json' },
       }),
     });
-    await assert.rejects(call(options.endpoint, { method: 'POST', body: 'input' }), new RegExp(expected));
+    await assert.rejects(call(options.endpoint, { method: 'POST', body: 'input' }), new RegExp(code));
+  }
+  for (const response of [
+    new Response(JSON.stringify({ error: 'private_runtime_detail' }), { status: 502, headers: { 'content-type': 'application/json' } }),
+    new Response(JSON.stringify({ error: 'vp_credential_revoked', detail: 'private' }), { status: 502, headers: { 'content-type': 'application/json' } }),
+    new Response('not-json', { status: 502, headers: { 'content-type': 'application/json' } }),
+    new Response(JSON.stringify({ error: 'vp_credential_revoked' }), { status: 302, headers: { 'content-type': 'application/json' } }),
+    new Response(JSON.stringify({ error: 'vp_credential_revoked' }), { status: 502, headers: { 'content-type': 'text/plain' } }),
+    new Response('x'.repeat(4097), { status: 502, headers: { 'content-type': 'application/json' } }),
+  ]) {
+    const call = createNativeProofHttpFetch({ ...options, transport: async () => response });
+    await assert.rejects(call(options.endpoint, { method: 'POST', body: 'input' }), /response_proof_missing/);
   }
   const successWithoutProof = createNativeProofHttpFetch({ ...options,
     transport: async () => new Response(JSON.stringify({ error: 'vp_credential_revoked' }), {

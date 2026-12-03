@@ -171,16 +171,20 @@ export async function signedCredential(options: {
 }
 
 class TestCredentialVerifier implements CredentialVerifier {
+  private signatureOverride?: CredentialVerificationEvidence['signature'];
   private statusOverride?: CredentialVerificationEvidence['status'];
   private issuerAuthorizationOverride?: CredentialVerificationEvidence['issuerAuthorization'];
+  private governanceOverride?: CredentialVerificationEvidence['governance'];
   private validOverride?: boolean;
   private failure?: Error;
   constructor(private readonly issuers: Map<string, Record<string, unknown>>) {}
+  setSignature(signature?: CredentialVerificationEvidence['signature']): void { this.signatureOverride = signature; }
   setStatus(status?: CredentialVerificationEvidence['status']): void { this.statusOverride = status; }
   setValid(valid?: boolean): void { this.validOverride = valid; }
   setIssuerAuthorization(status?: CredentialVerificationEvidence['issuerAuthorization']): void {
     this.issuerAuthorizationOverride = status;
   }
+  setGovernance(governance?: CredentialVerificationEvidence['governance']): void { this.governanceOverride = governance; }
   setFailure(error?: Error): void { this.failure = error; }
   async verify(credential: Readonly<Record<string, unknown>>): Promise<CredentialVerificationEvidence> {
     if (this.failure) throw this.failure;
@@ -203,9 +207,10 @@ class TestCredentialVerifier implements CredentialVerifier {
     const status = ['active', 'revoked', 'suspended', 'unknown'].includes(String(rawStatus))
       ? String(rawStatus) as CredentialVerificationEvidence['status'] : 'unknown';
     return {
-      valid: this.validOverride ?? Boolean(type && issuer && subject), signature,
+      valid: this.validOverride ?? Boolean(type && issuer && subject), signature: this.signatureOverride ?? signature,
       issuerAuthorization: this.issuerAuthorizationOverride ?? (publicJwk ? 'valid' : 'invalid'),
       status: this.statusOverride ?? status, type, issuer, subject,
+      ...(this.governanceOverride ? { governance: this.governanceOverride } : {}),
       validFrom: typeof credential.validFrom === 'string' ? credential.validFrom : undefined,
       validUntil: typeof credential.validUntil === 'string' ? credential.validUntil : undefined,
     };
