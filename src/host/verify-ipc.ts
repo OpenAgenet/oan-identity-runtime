@@ -99,7 +99,15 @@ export function createAuthenticatedRuntimeIpc(options: {
             }
             if (request.frame === undefined
               || request.expectedCallerId !== options.callerId
-              || (request.expectedTenantId ?? null) !== (options.tenantId ?? null)) throw new Error('ipc_schema_invalid');
+              || (request.expectedTenantId ?? null) !== (options.tenantId ?? null)) {
+              console.error(JSON.stringify({
+                code: 'ipc_schema_invalid', operation: request.operation,
+                hasFrame: request.frame !== undefined,
+                callerMatch: request.expectedCallerId === options.callerId,
+                tenantMatch: (request.expectedTenantId ?? null) === (options.tenantId ?? null),
+              }));
+              throw new Error('ipc_schema_invalid');
+            }
             const result = await options.presentation(
               { callerId: options.callerId, ...(options.tenantId ? { tenantId: options.tenantId } : {}) },
               structuredClone(request.frame),

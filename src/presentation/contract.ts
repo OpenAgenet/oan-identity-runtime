@@ -47,7 +47,7 @@ export const PRESENTATION_CONTRACT = Object.freeze({
     },
     {
       url: 'https://www.openagenet.xyz/schemas/vp/presentation-request',
-      digest: 'sha256:4c9be864bc9d47389c1155cce0ad63b393360cfabe24e301901bc5f7fd3eaaaa',
+      digest: 'sha256:33836568a7ca250cc9f3df78ce9a77f768c2f6c34ddcc302ebec44015b46daaf',
     },
     {
       url: 'https://www.openagenet.xyz/schemas/vp/signed-presentation-request',

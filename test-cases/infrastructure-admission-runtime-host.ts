@@ -5,10 +5,12 @@
 
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { encode as base58Encode, decode as base58Decode } from 'base58-universal';
 import {
-  canonicalJson,
   createJwkOanSigner,
+  createMldsa44OanSigner,
+  signVerifiableCredential,
+  verifyVerifiableCredentialWithDidDocument,
+  type OanSigner,
 } from '@openagenet/oan-sdk-ts';
 import {
   createAuthenticatedRuntimeIpc,
@@ -23,9 +25,22 @@ import {
   infrastructureAdmissionPolicyRules,
 } from '../src/index.js';
 
-const [role, identityPath, peerIdentityPath, socketPath, token, statePath, endpoint, didDocumentStableHash] = process.argv.slice(2);
+const [
+  role,
+  identityPath,
+  peerIdentityPath,
+  socketPath,
+  token,
+  statePath,
+  endpoint,
+  didDocumentStableHash,
+  presentationCryptosuite = 'eddsa-jcs-2022',
+  authorizationCredentialCryptosuite = presentationCryptosuite,
+] = process.argv.slice(2);
 if (!role || !identityPath || !peerIdentityPath || !socketPath || !token || !statePath || !endpoint
   || !/^sha256:[0-9a-f]{64}$/.test(didDocumentStableHash)
+  || !['eddsa-jcs-2022', 'mldsa44-jcs-2024'].includes(presentationCryptosuite)
+  || !['eddsa-jcs-2022', 'mldsa44-jcs-2024'].includes(authorizationCredentialCryptosuite)
   || !['root', 'registrar', 'discovery', 'vc-issuer'].includes(role)) throw new Error('runtime_host_arguments_invalid');
 
 const identity = JSON.parse(await readFile(identityPath, 'utf8'));
@@ -49,6 +64,37 @@ const credentialMethod = (value: Record<string, any>) => {
   if (!method) throw new Error('runtime_host_multikey_missing');
   return String(method.id);
 };
+const mldsa44Method = (value: Record<string, any>) => `${value.did}#key-mldsa44`;
+const mldsa44Seed = (value: Record<string, any>) =>
+  createHash('sha256').update(`oan-step3-admission:${value.did}`, 'utf8').digest();
+const installMldsa44Method = async (value: Record<string, any>): Promise<OanSigner> => {
+  const seed = mldsa44Seed(value);
+  const signer = await createMldsa44OanSigner(mldsa44Method(value), {
+    async loadSeed() { return new Uint8Array(seed); },
+  });
+  const publicKey = await signer.publicKey();
+  const methodId = mldsa44Method(value);
+  const methods = Array.isArray(value.didDocument.verificationMethod)
+    ? value.didDocument.verificationMethod : [];
+  if (!methods.some((entry: Record<string, unknown>) => entry.id === methodId)) {
+    methods.push({
+      id: methodId,
+      type: 'Multikey',
+      controller: value.did,
+      publicKeyMultibase: publicKey.publicKeyMultibase,
+    });
+  }
+  value.didDocument.verificationMethod = methods;
+  for (const relationship of ['assertionMethod', 'authentication']) {
+    const values = Array.isArray(value.didDocument[relationship]) ? value.didDocument[relationship] : [];
+    if (!values.includes(methodId)) values.push(methodId);
+    value.didDocument[relationship] = values;
+  }
+  return signer;
+};
+const localMldsa44Signer = await installMldsa44Method(identity);
+const peerMldsa44Signers = new Map<string, OanSigner>();
+for (const value of peers) peerMldsa44Signers.set(value.did, await installMldsa44Method(value));
 const catalog = new IdentityCatalog();
 await catalog.add({
   id: identityRef,
@@ -57,15 +103,37 @@ await catalog.add({
   status: 'registered',
   verificationMethodId: identity.verificationMethodId,
   keyRef: `${identityRef}-key`,
+  keyBindings: [{
+    cryptosuite: 'eddsa-jcs-2022',
+    keyRef: `${identityRef}-key`,
+    verificationMethodId: identity.verificationMethodId,
+    purposes: ['presentation-request', 'presentation'],
+  }, {
+    cryptosuite: 'mldsa44-jcs-2024',
+    keyRef: `${identityRef}-key-mldsa44`,
+    verificationMethodId: mldsa44Method(identity),
+    purposes: ['presentation-request', 'presentation'],
+  }],
   didDocument: identity.didDocument,
   evidenceRefs: [],
 });
 const keyProvider = new MemoryKeyProvider();
 await keyProvider.importJwk(`${identityRef}-key`, identity.verificationMethodId, identity.privateKeyJwk);
+await keyProvider.importMldsa44Seed(
+  `${identityRef}-key-mldsa44`,
+  mldsa44Method(identity),
+  mldsa44Seed(identity),
+  String((await localMldsa44Signer.publicKey()).publicKeyMultibase),
+);
 const keys = new KeyProviderRegistry([keyProvider], [{
   id: `${identityRef}-key`,
   providerId: keyProvider.id,
   providerKeyId: `${identityRef}-key`,
+  purposes: ['presentation-request', 'presentation'],
+}, {
+  id: `${identityRef}-key-mldsa44`,
+  providerId: keyProvider.id,
+  providerKeyId: `${identityRef}-key-mldsa44`,
   purposes: ['presentation-request', 'presentation'],
 }]);
 const sessions = {
@@ -95,25 +163,15 @@ const credentialVerifier = {
       ? 'OANVCIssuerAuthorizationCredential'
       : 'OANInfrastructureAuthorizationCredential';
     let signature: 'valid' | 'invalid' = 'invalid';
+    const issuerIdentity = role === 'root' ? identity : peer;
     try {
-      if (issuer === (role === 'root' ? identity.did : peer.did)
-        && proof?.verificationMethod === credentialMethod(role === 'root' ? identity : peer)
-        && proof.type === 'DataIntegrityProof'
-        && proof.cryptosuite === 'eddsa-jcs-2022'
-        && proof.proofPurpose === 'assertionMethod'
-        && JSON.stringify(proof['@context']) === JSON.stringify(['https://www.w3.org/ns/credentials/v2', 'https://www.openagenet.xyz/ns/credentials'])
-        && typeof proof.proofValue === 'string' && proof.proofValue.startsWith('z')) {
-        const unsigned = structuredClone(credential) as Record<string, unknown>;
-        delete unsigned.proof;
-        const proofConfig = structuredClone(proof);
-        delete proofConfig.proofValue;
-        const proofHash = createHash('sha256').update(canonicalJson(proofConfig)).digest();
-        const documentHash = createHash('sha256').update(canonicalJson(unsigned)).digest();
-        const publicJwk = role === 'root' ? identity.publicKeyJwk : peer.publicKeyJwk;
-        const key = await crypto.subtle.importKey('jwk', publicJwk as JsonWebKey, 'Ed25519', false, ['verify']);
-        signature = await crypto.subtle.verify('Ed25519', key,
-          new Uint8Array(base58Decode(String(proof.proofValue).slice(1))),
-          new Uint8Array(Buffer.concat([proofHash, documentHash]))) ? 'valid' : 'invalid';
+      if (issuer === issuerIdentity.did && proof?.type === 'DataIntegrityProof'
+        && proof.proofPurpose === 'assertionMethod') {
+        await verifyVerifiableCredentialWithDidDocument(
+          structuredClone(credential) as Record<string, unknown>,
+          issuerIdentity.didDocument,
+        );
+        signature = 'valid';
       }
     } catch { signature = 'invalid'; }
     const status = credential.credentialStatus && typeof credential.credentialStatus === 'object'
@@ -126,6 +184,8 @@ const credentialVerifier = {
       issuerAuthorization: valid ? 'valid' as const : 'invalid' as const,
       status,
       type,
+      cryptosuite: typeof proof?.cryptosuite === 'string' ? proof.cryptosuite : '',
+      verificationMethod: typeof proof?.verificationMethod === 'string' ? proof.verificationMethod : '',
       issuer,
       subject: subjectDid,
       validFrom: typeof credential.validFrom === 'string' ? credential.validFrom : undefined,
@@ -149,8 +209,20 @@ const credentialVerifier = {
 };
 const resolveKey = async (did: string, verificationMethod: string) => {
   const source = did === identity.did ? identity : peers.find(value => value.did === did);
-  if (!source || verificationMethod !== `${did}#key-1`) throw new Error('key_unknown');
-  return structuredClone(source.publicKeyJwk);
+  const method = source?.didDocument?.verificationMethod?.find(
+    (entry: Record<string, unknown>) => entry.id === verificationMethod && entry.controller === did,
+  );
+  if (!source || !method) throw new Error('key_unknown');
+  if (verificationMethod === source.verificationMethodId) {
+    return structuredClone(source.publicKeyJwk);
+  }
+  if (typeof method.publicKeyMultibase === 'string') {
+    return { type: 'Multikey', publicKeyMultibase: method.publicKeyMultibase };
+  }
+  if (method.publicKeyJwk && typeof method.publicKeyJwk === 'object') {
+    return structuredClone(method.publicKeyJwk);
+  }
+  throw new Error('key_unknown');
 };
 const state = new SqlitePresentationStateStore(statePath, createHash('sha256').update(token).digest());
 const policy = new RuntimePresentationPolicy(infrastructureAdmissionPolicyRules(peers.map(value => ({
@@ -165,6 +237,10 @@ const handler = await createPresentationHandler({
   factoryVersion: '1',
   trustedHostCallers: [effectiveCallerId],
   trustedHostBindings: [{ callerId: effectiveCallerId, tenantId, identityRefs: [identityRef] }],
+  cryptosuites: [...new Set([
+    presentationCryptosuite,
+    authorizationCredentialCryptosuite,
+  ])] as ('eddsa-jcs-2022' | 'mldsa44-jcs-2024')[],
   selfCheckIdentityRefs: [identityRef],
   dependencies: {
     catalog,
@@ -183,7 +259,10 @@ const handler = await createPresentationHandler({
 });
 
 if (role !== 'root') {
-  const rootSigner = await createJwkOanSigner(credentialMethod(peer), peer.privateKeyJwk);
+  const rootSigner = authorizationCredentialCryptosuite === 'mldsa44-jcs-2024'
+    ? peerMldsa44Signers.get(peer.did)
+    : await createJwkOanSigner(credentialMethod(peer), peer.privateKeyJwk);
+  if (!rootSigner) throw new Error('runtime_host_root_signer_missing');
   const issuedAt = new Date(Date.now() - 60_000).toISOString();
   const credentialId = `urn:oan:local-test:${identity.did}`;
   const nodeRole = roleForIdentity(identity);
@@ -225,18 +304,7 @@ if (role !== 'root') {
       type: 'JsonSchema',
     },
   };
-  const proofConfig = {
-    '@context': ['https://www.w3.org/ns/credentials/v2', 'https://www.openagenet.xyz/ns/credentials'],
-    type: 'DataIntegrityProof',
-    cryptosuite: 'eddsa-jcs-2022',
-    created: issuedAt,
-    verificationMethod: credentialMethod(peer),
-    proofPurpose: 'assertionMethod',
-  };
-  const proofHash = createHash('sha256').update(canonicalJson(proofConfig)).digest();
-  const documentHash = createHash('sha256').update(canonicalJson(unsigned)).digest();
-  const signature = await rootSigner.signPreparedInput(new Uint8Array(Buffer.concat([proofHash, documentHash])));
-  const credential = { ...unsigned, proof: { ...proofConfig, proofValue: `z${base58Encode(new Uint8Array(signature))}` } };
+  const credential = await signVerifiableCredential(unsigned, rootSigner, issuedAt);
   const imported = await handler({ callerId: effectiveCallerId, tenantId }, {
     schemaVersion: '1',
     requestId: 'local-infrastructure-credential-import',
