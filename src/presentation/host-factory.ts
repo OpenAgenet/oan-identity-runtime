@@ -53,8 +53,10 @@ export interface PresentationHostFactoryConfig {
   factoryVersion: '1';
   dependencies: PresentationHostDependencies;
   trustedHostCallers: readonly string[];
-  cryptosuites?: readonly ('eddsa-jcs-2022' | 'oan-sm2-sm3-jcs-2026')[];
+  cryptosuites?: readonly ('eddsa-jcs-2022' | 'oan-sm2-sm3-jcs-2026' | 'mldsa44-jcs-2024')[];
   maxPresentationBytes?: number;
+  maxConcurrentVerifications?: number;
+  cryptoTimeoutMs?: number;
   selfCheckIdentityRefs?: readonly string[];
   trustedHostBindings?: readonly {
     callerId: string;
@@ -151,6 +153,9 @@ export async function createPresentationHandler(
     },
     ...(config.maxPresentationBytes === undefined
       ? {} : { maxPresentationBytes: config.maxPresentationBytes }),
+    ...(config.maxConcurrentVerifications === undefined
+      ? {} : {maxConcurrentVerifications: config.maxConcurrentVerifications}),
+    ...(config.cryptoTimeoutMs === undefined ? {} : {cryptoTimeoutMs: config.cryptoTimeoutMs}),
     ...(allowedSelfChecks.size === 0 ? {} : { selfCheck: async (identityRef: string) => {
       if (!allowedSelfChecks.has(identityRef)) throw new RuntimeError('vp_policy_denied');
       return checkIdentity(identityRef);
@@ -175,5 +180,14 @@ function assertFactoryConfig(config: PresentationHostFactoryConfig): void {
     && (!Number.isInteger(config.maxPresentationBytes)
       || config.maxPresentationBytes < 1024 || config.maxPresentationBytes > 192 * 1024)) {
     throw new RuntimeError('vp_too_large');
+  }
+  if (config.maxConcurrentVerifications !== undefined
+    && (!Number.isInteger(config.maxConcurrentVerifications)
+      || config.maxConcurrentVerifications < 1 || config.maxConcurrentVerifications > 64)) {
+    throw new RuntimeError('vp_crypto_budget_exceeded');
+  }
+  if (config.cryptoTimeoutMs !== undefined
+    && (!Number.isInteger(config.cryptoTimeoutMs) || config.cryptoTimeoutMs < 100 || config.cryptoTimeoutMs > 120_000)) {
+    throw new RuntimeError('vp_crypto_budget_exceeded');
   }
 }

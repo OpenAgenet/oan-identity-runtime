@@ -15,7 +15,7 @@ export const PRESENTATION_CONTRACT = Object.freeze({
   schemas: Object.freeze([
     {
       url: 'https://www.openagenet.xyz/schemas/credentials/credential-common.schema.json',
-      digest: 'sha256:2e5b371be790fb60b8c2c466bc2a2f4633651776e7f7a37258522ff7e46ccd8a',
+      digest: 'sha256:4331adaf583b8191b5e76fe0b6fc96ec1b71bc57f637642b306f7c29344e1bef',
     },
     {
       url: 'https://www.openagenet.xyz/schemas/credentials/OANAuditResultCredential.json',
@@ -46,17 +46,25 @@ export const PRESENTATION_CONTRACT = Object.freeze({
       digest: 'sha256:c94e34afea488f141cc1eb10ce5d7e6b510f8c0ca1fd5a04f5ddce5d39686e39',
     },
     {
+      url: 'https://www.openagenet.xyz/schemas/vp/presentation-request',
+      digest: 'sha256:4c9be864bc9d47389c1155cce0ad63b393360cfabe24e301901bc5f7fd3eaaaa',
+    },
+    {
+      url: 'https://www.openagenet.xyz/schemas/vp/signed-presentation-request',
+      digest: 'sha256:c3721ef42ded35f501128a1200045f126bcd772b1b48dd35fbc2bdd7521d36c5',
+    },
+    {
       url: 'https://www.openagenet.xyz/schemas/verifiable-presentation.json',
-      digest: 'sha256:33516850bb00513707871df04daabf09dbc5feec92e9b3140259d748a27c270a',
+      digest: 'sha256:617e211353d46a232c6acafbc7d7abd6512b935752a1442436d383933b3dc3ab',
     },
     {
       url: 'https://www.openagenet.xyz/schemas/verification-result.json',
-      digest: 'sha256:2b5f4686e14146c6e81fd1d134964c443b22304282fed8f4ae420398898d2ff2',
+      digest: 'sha256:48281391bd63c74e813c2ca80565a94a5c2e44e4ff9b2a29bd74328fd0aed287',
     },
   ]),
   mediaTypes: Object.freeze(['application/vc', 'application/vp'] as const),
   representations: Object.freeze(['json-ld-data-integrity'] as const),
-  cryptosuites: Object.freeze(['eddsa-jcs-2022', 'oan-sm2-sm3-jcs-2026']),
+  cryptosuites: Object.freeze(['eddsa-jcs-2022', 'oan-sm2-sm3-jcs-2026', 'mldsa44-jcs-2024']),
 });
 
 export const PRESENTATION_CONTRACT_DIGEST = `sha256:${createHash('sha256')

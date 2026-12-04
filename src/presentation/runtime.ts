@@ -23,6 +23,7 @@ import { PRESENTATION_CONTRACT, PRESENTATION_CONTRACT_DIGEST } from './contract.
 
 export class PresentationRuntime {
   private readonly rateLimiter: PresentationRateLimiter;
+  private activeVerifications = 0;
   readonly capabilities: PresentationRuntimeCapabilities;
 
   constructor(private readonly deps: {
@@ -42,6 +43,8 @@ export class PresentationRuntime {
     storeCapabilities?: PresentationRuntimeCapabilities['store'];
     selfCheck?: (identityRef: string) => Promise<Record<string, unknown>>;
     maxPresentationBytes?: number;
+    maxConcurrentVerifications?: number;
+    cryptoTimeoutMs?: number;
   }) {
     this.rateLimiter = deps.rateLimiter ?? new FixedWindowPresentationRateLimiter();
     const operations: PresentationRuntimeOperation[] = [
@@ -51,7 +54,7 @@ export class PresentationRuntime {
     ];
     if (deps.selfCheck) operations.push('identity.self-check');
     const cryptosuites = [...new Set(deps.cryptosuites ?? ['eddsa-jcs-2022'])];
-    if (cryptosuites.length === 0 || cryptosuites.some(value => !['eddsa-jcs-2022', 'oan-sm2-sm3-jcs-2026'].includes(value))) {
+    if (cryptosuites.length === 0 || cryptosuites.some(value => !['eddsa-jcs-2022', 'oan-sm2-sm3-jcs-2026', 'mldsa44-jcs-2024'].includes(value))) {
       throw new RuntimeError('vp_profile_unsupported');
     }
     const maxPresentationBytes = deps.maxPresentationBytes ?? RUNTIME_MAX_PRESENTATION_BYTES;
@@ -135,6 +138,7 @@ export class PresentationRuntime {
             ...(input.lifetimeMs === undefined ? {} : { lifetimeMs: number(input.lifetimeMs) }),
             ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: string(input.idempotencyKey) }),
             ...(input.policyVersion === undefined ? {} : { policyVersion: string(input.policyVersion) }),
+            ...(input.cryptosuite === undefined ? {} : { cryptosuite: enumValue(input.cryptosuite, ['eddsa-jcs-2022', 'oan-sm2-sm3-jcs-2026', 'mldsa44-jcs-2024'] as const) }),
           });
           return { schemaVersion: '1', requestId, decision: 'allow', result: signed };
         }
@@ -145,13 +149,18 @@ export class PresentationRuntime {
         }
         case 'presentation.create': {
           const context = operationContext(caller, input.context);
-          const created = await this.deps.builder.create({ context, signedRequest: input.signedRequest as SignedPresentationRequest });
+          const created = await this.deps.builder.create({
+            context, signedRequest: input.signedRequest as SignedPresentationRequest,
+            ...(input.cryptosuite === undefined ? {} : {cryptosuite: enumValue(input.cryptosuite, ['eddsa-jcs-2022', 'oan-sm2-sm3-jcs-2026', 'mldsa44-jcs-2024'] as const)}),
+          });
           return { schemaVersion: '1', requestId, decision: 'allow', receiptId: created.receipt.receiptId, result: created };
         }
         case 'presentation.verify': {
           const context = operationContext(caller, input.context);
           this.requireRateLimit(context, frame.operation);
-          const result = await this.deps.verifier.verify({ context, presentation: input.presentation as never, requestId: string(input.presentationRequestId) });
+          const result = await this.verifyWithinBudget(() =>
+            this.deps.verifier.verify({ context, presentation: input.presentation as never, requestId: string(input.presentationRequestId) }),
+          );
           return { schemaVersion: '1', requestId, decision: 'allow', receiptId: result.receiptId, result };
         }
         case 'presentation.receipt.inspect': {
@@ -181,6 +190,30 @@ export class PresentationRuntime {
 
   private requireRateLimit(context: PresentationOperationContext, operation: PresentationRuntimeOperation): void {
     if (!this.rateLimiter.consume(context, operation)) throw new RuntimeError('vp_policy_denied');
+  }
+
+  private async verifyWithinBudget<T>(operation: () => Promise<T>): Promise<T> {
+    const limit = this.deps.maxConcurrentVerifications ?? 4;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 64 || this.activeVerifications >= limit) {
+      throw new RuntimeError('vp_crypto_budget_exceeded');
+    }
+    const timeoutMs = this.deps.cryptoTimeoutMs ?? 15_000;
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 120_000) {
+      throw new RuntimeError('vp_crypto_budget_exceeded');
+    }
+    this.activeVerifications += 1;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        operation(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new RuntimeError('vp_crypto_timeout')), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      this.activeVerifications -= 1;
+    }
   }
 }
 

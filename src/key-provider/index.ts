@@ -12,7 +12,7 @@ export interface KeyProvider {
 export interface KeyDescriptor {
   keyRef: string;
   verificationMethodId: string;
-  algorithm: 'Ed25519';
+  algorithm: 'Ed25519' | 'SM2' | 'ML-DSA-44';
   exportable: boolean;
 }
 

@@ -25,6 +25,8 @@ test('frozen Context, Schema and Runtime contract digests cannot drift independe
     ['https://www.openagenet.xyz/schemas/credentials/OANResourceRegistrationCredential.json', 'schemas/credentials/OANResourceRegistrationCredential.json'],
     ['https://www.openagenet.xyz/schemas/credentials/OANSelfClaimedCapabilityCredential.json', 'schemas/credentials/OANSelfClaimedCapabilityCredential.json'],
     ['https://www.openagenet.xyz/schemas/infrastructure-admission/vc-issuer-authorization-credential', 'schemas/infrastructure-admission/vc-issuer-authorization-credential.schema.json'],
+    ['https://www.openagenet.xyz/schemas/vp/presentation-request', 'schemas/vp/presentation-request.schema.json'],
+    ['https://www.openagenet.xyz/schemas/vp/signed-presentation-request', 'schemas/vp/signed-presentation-request.schema.json'],
     ['https://www.openagenet.xyz/schemas/verifiable-presentation.json', 'schemas/vp/verifiable-presentation.schema.json'],
     ['https://www.openagenet.xyz/schemas/verification-result.json', 'schemas/vp/verification-result.schema.json'],
   ]);

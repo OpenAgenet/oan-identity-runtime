@@ -74,11 +74,11 @@ export class PresentationVerifier {
       const presentationCreatedAt = Date.parse(snapshot.presentation.presentationContext.createdAt);
       const presentationExpiresAt = Date.parse(snapshot.presentation.presentationContext.expiresAt);
       if (presentationCreatedAt > now + 30_000 || presentationExpiresAt <= now) throw new RuntimeError('vp_request_expired');
-      let publicJwk: Record<string, unknown>;
+      let publicKey: Record<string, unknown>;
       try {
-        publicJwk = await this.deps.holderKeys.resolve({ holder: snapshot.presentation.holder, verificationMethod: proof.verificationMethod });
+        publicKey = await this.deps.holderKeys.resolve({ holder: snapshot.presentation.holder, verificationMethod: proof.verificationMethod });
       } catch { throw new RuntimeError('vp_holder_key_version_unknown'); }
-      await verifyVerifiablePresentationProof(snapshot.presentation, publicJwk);
+      await verifyVerifiablePresentationProof(snapshot.presentation, publicKey);
 
       const verificationCredentials = snapshot.presentation.verifiableCredential.map(credential => {
         try {
@@ -94,6 +94,10 @@ export class PresentationVerifier {
       let governance: OanPresentationVerificationResult['governance'] = { state: 'not_checked', freshness: 'not_checked' };
       let governanceChecked = true;
       for (const credential of verificationCredentials) {
+        const credentialProof = credential.proof as {
+          cryptosuite: OanCredentialVerificationResult['cryptosuite'];
+          verificationMethod: string;
+        };
         let evidence;
         try {
           evidence = await this.deps.credentials.verify(structuredClone(credential), { purpose: 'presentation', now });
@@ -132,6 +136,8 @@ export class PresentationVerifier {
         }
         credentialResults.push({
           type: evidence.type, issuer: evidence.issuer, subject: evidence.subject,
+          cryptosuite: credentialProof.cryptosuite,
+          verificationMethod: credentialProof.verificationMethod,
           signature: 'valid', status: 'active', issuerAuthorization: 'valid', claimsPolicy: 'satisfied',
         });
         if (evidence.effectiveClaims) infrastructureClaims.push(structuredClone(evidence.effectiveClaims));

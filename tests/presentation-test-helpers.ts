@@ -11,6 +11,7 @@ import { encode as base58Encode } from 'base58-universal';
 import {
   canonicalJson,
   createJwkOanSigner,
+  createMldsa44OanSigner,
   createOanIdentityRecord,
   signVerifiableCredential,
   verifyVerifiableCredential,
@@ -36,16 +37,17 @@ import {
   type PresentationOperationContext,
 } from '../src/index.js';
 
-export async function createPresentationHarness() {
+export async function createPresentationHarness(options: {mldsa44?: boolean} = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'oan-vp-runtime-'));
   const key = randomBytes(32);
   const verifierIdentity = await createOanIdentityRecord({ label: 'verifier', resourceType: 'controller', kind: 'subject' });
   const holderIdentity = await createOanIdentityRecord({ label: 'holder', resourceType: 'controller', kind: 'subject' });
   const issuerIdentity = await createOanIdentityRecord({ label: 'issuer', resourceType: 'controller', kind: 'subject' });
+  const holderMldsa44 = options.mldsa44 ? await mldsa44IdentityBinding(holderIdentity, 67) : undefined;
   const verifierCatalog = await catalogWith('verifier', verifierIdentity, 'verifier-key');
-  const holderCatalog = await catalogWith('holder', holderIdentity, 'holder-key');
+  const holderCatalog = await catalogWith('holder', holderIdentity, 'holder-key', holderMldsa44);
   const verifierKeys = await keysWith('verifier-key', verifierIdentity.verificationMethodId, verifierIdentity.privateKeyJwk);
-  const holderKeys = await keysWith('holder-key', holderIdentity.verificationMethodId, holderIdentity.privateKeyJwk);
+  const holderKeys = await keysWith('holder-key', holderIdentity.verificationMethodId, holderIdentity.privateKeyJwk, holderMldsa44);
   const session = {
     async requireAuthenticated(id: string, localDid: string, peerDid: string) {
       return { id, localDid, peerDid, state: 'authenticated' as const, expiresAt: new Date(Date.now() + 120_000).toISOString(), binding: { protocol: 'http', protocolVersion: '1.1', serviceRef: `${peerDid}#service` } };
@@ -66,7 +68,11 @@ export async function createPresentationHarness() {
     async resolve(input: { holder: string; verificationMethod: string }) {
       this.calls += 1;
       if (this.failure) throw this.failure;
-      if (input.holder !== holderIdentity.did || input.verificationMethod !== holderIdentity.verificationMethodId) throw new Error('unknown_holder');
+      if (input.holder !== holderIdentity.did) throw new Error('unknown_holder');
+      if (holderMldsa44 && input.verificationMethod === holderMldsa44.verificationMethodId) {
+        return structuredClone(holderMldsa44.publicKey);
+      }
+      if (input.verificationMethod !== holderIdentity.verificationMethodId) throw new Error('unknown_holder');
       return structuredClone(holderIdentity.publicKeyJwk);
     },
   };
@@ -128,6 +134,7 @@ export async function createPresentationHarness() {
   const runtime = new PresentationRuntime({
     credentials: holderCredentialStore, requests: holderRequestManager, builder, verifier,
     receipts, trustedHostCallers: ['holder-host'],
+    ...(holderMldsa44 ? {cryptosuites: ['eddsa-jcs-2022', 'mldsa44-jcs-2024'] as const} : {}),
   });
   return {
     directory, key, verifierIdentity, holderIdentity, issuerIdentity,
@@ -135,7 +142,7 @@ export async function createPresentationHarness() {
     verifierRequestManager, holderRequestManager, holderCredentialStore,
     builder, verifier, receipts, runtime, approval, verifierContext, holderContext,
     credentialVerifier, session, policy, verifierCatalog, holderCatalog, verifierKeys, holderKeys,
-    holderKeysResolver, holderRelationship, requestKeys,
+    holderKeysResolver, holderRelationship, requestKeys, holderMldsa44,
   };
 }
 
@@ -217,20 +224,69 @@ class TestCredentialVerifier implements CredentialVerifier {
   }
 }
 
-async function catalogWith(id: string, identity: Awaited<ReturnType<typeof createOanIdentityRecord>>, keyRef: string) {
+type Mldsa44IdentityBinding = {
+  verificationMethodId: string;
+  keyRef: string;
+  seed: Uint8Array;
+  publicKey: Record<string, unknown>;
+};
+
+async function mldsa44IdentityBinding(
+  identity: Awaited<ReturnType<typeof createOanIdentityRecord>>,
+  seedByte: number,
+): Promise<Mldsa44IdentityBinding> {
+  const verificationMethodId = `${identity.did}#key-mldsa44`;
+  const seed = new Uint8Array(32).fill(seedByte);
+  const signer = await createMldsa44OanSigner(verificationMethodId, {async loadSeed() { return new Uint8Array(seed); }});
+  return {verificationMethodId, keyRef: 'holder-mldsa44-key', seed, publicKey: await signer.publicKey()};
+}
+
+async function catalogWith(
+  id: string,
+  identity: Awaited<ReturnType<typeof createOanIdentityRecord>>,
+  keyRef: string,
+  mldsa44?: Mldsa44IdentityBinding,
+) {
   const catalog = new IdentityCatalog();
+  const didDocument = structuredClone(identity.didDocument);
+  if (mldsa44) {
+    didDocument.verificationMethod!.push({
+      id: mldsa44.verificationMethodId, type: 'Multikey', controller: identity.did,
+      publicKeyMultibase: String(mldsa44.publicKey.publicKeyMultibase),
+    });
+    didDocument.authentication!.push(mldsa44.verificationMethodId);
+  }
   await catalog.add({ id, did: identity.did, kind: 'controller', status: 'registered',
-    verificationMethodId: identity.verificationMethodId, keyRef, didDocument: identity.didDocument, evidenceRefs: [] });
+    verificationMethodId: identity.verificationMethodId, keyRef, didDocument, evidenceRefs: [],
+    ...(mldsa44 ? {keyBindings: [{
+      verificationMethodId: mldsa44.verificationMethodId, keyRef: mldsa44.keyRef,
+      cryptosuite: 'mldsa44-jcs-2024' as const, purposes: ['presentation' as const],
+    }]} : {}),
+  });
   return catalog;
 }
 
-async function keysWith(keyRef: string, method: string, privateJwk: Record<string, unknown>) {
+async function keysWith(
+  keyRef: string,
+  method: string,
+  privateJwk: Record<string, unknown>,
+  mldsa44?: Mldsa44IdentityBinding,
+) {
   const provider = new MemoryKeyProvider();
   await provider.importJwk(keyRef, method, privateJwk);
+  if (mldsa44) {
+    await provider.importMldsa44Seed(
+      mldsa44.keyRef, mldsa44.verificationMethodId, mldsa44.seed,
+      String(mldsa44.publicKey.publicKeyMultibase),
+    );
+  }
   return new KeyProviderRegistry([provider], [{
     id: keyRef, providerId: provider.id, providerKeyId: keyRef,
     purposes: ['presentation-request', 'presentation'],
-  }]);
+  }, ...(mldsa44 ? [{
+    id: mldsa44.keyRef, providerId: provider.id, providerKeyId: mldsa44.keyRef,
+    purposes: ['presentation'],
+  }] : [])]);
 }
 
 export function requestRequirements(issuerDid: string) {

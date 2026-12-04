@@ -16,7 +16,10 @@ test('S2: invalid credentials are rejected or quarantined and encrypted bytes do
   const harness = await createPresentationHarness();
   try {
     const raw = await signedCredential({ issuer: harness.issuerIdentity, subject: harness.holderIdentity.did });
-    const damaged = raw.replace(/"proofValue":"z./, '"proofValue":"z1');
+    const damagedCredential = JSON.parse(raw) as {proof: {proofValue: string}};
+    const originalProof = damagedCredential.proof.proofValue;
+    damagedCredential.proof.proofValue = `${originalProof.slice(0, -1)}${originalProof.endsWith('1') ? '2' : '1'}`;
+    const damaged = JSON.stringify(damagedCredential);
     await assert.rejects(harness.holderCredentialStore.importCredential({
       rawJson: damaged, mediaType: 'application/vc+ld+json', disclosure: 'public', identityRef: 'holder',
     }), /vp_credential_invalid/);

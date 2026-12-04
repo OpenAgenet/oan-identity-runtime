@@ -49,6 +49,7 @@ export class PresentationRequestManager {
     lifetimeMs?: number;
     idempotencyKey?: string;
     policyVersion?: string;
+    cryptosuite?: 'eddsa-jcs-2022' | 'oan-sm2-sm3-jcs-2026' | 'mldsa44-jcs-2024';
   }): Promise<SignedPresentationRequest> {
     const snapshot = structuredClone(input);
     const now = this.now();
@@ -68,6 +69,7 @@ export class PresentationRequestManager {
       requestBinding: snapshot.requestBinding ?? null,
       lifetimeMs,
       policyVersion: snapshot.policyVersion ?? 'default',
+      cryptosuite: snapshot.cryptosuite ?? null,
     }));
     if (idempotencyKey) {
       const existing = await this.deps.state.loadRequestByIdempotency(
@@ -91,7 +93,9 @@ export class PresentationRequestManager {
       optionalCredentials: snapshot.optionalCredentials ?? [], requestBinding: snapshot.requestBinding,
     });
     this.deps.policy.authorize(snapshot.context, request, identity.did);
-    const signer = await this.deps.keys.resolve(identity.keyRef, 'presentation-request');
+    const keyBinding = selectIdentityKey(identity, 'presentation-request', snapshot.cryptosuite);
+    const signer = await this.deps.keys.resolve(keyBinding.keyRef, 'presentation-request');
+    if (signer.keyId !== keyBinding.verificationMethodId) throw new RuntimeError('identity_key_binding_mismatch');
     await assertSignerBinding(identity, signer);
     let signed: SignedPresentationRequest;
     try { signed = await signPresentationRequest(request, signer); }
@@ -128,13 +132,12 @@ export class PresentationRequestManager {
     if (Date.parse(request.createdAt) > now + 30_000 || Date.parse(request.expiresAt) <= now) throw new RuntimeError('vp_request_expired');
     if (snapshot.signature.type !== 'DataIntegrityProof'
       || snapshot.signature.proofPurpose !== 'authentication'
-      || !snapshot.signature.verificationMethod.startsWith(`${request.verifier}#`)
-      || !snapshot.signature.proofValue.startsWith('z')) throw new RuntimeError('vp_request_signature_invalid');
-    let publicJwk: Record<string, unknown>;
+      || !snapshot.signature.verificationMethod.startsWith(`${request.verifier}#`)) throw new RuntimeError('vp_request_signature_invalid');
+    let publicKey: Record<string, unknown>;
     try {
-      publicJwk = await this.deps.requestKeys.resolve({ verifier: request.verifier, verificationMethod: snapshot.signature.verificationMethod });
+      publicKey = await this.deps.requestKeys.resolve({ verifier: request.verifier, verificationMethod: snapshot.signature.verificationMethod });
     } catch { throw new RuntimeError('vp_holder_key_version_unknown'); }
-    try { await verifySignedPresentationRequest(snapshot, publicJwk); }
+    try { await verifySignedPresentationRequest(snapshot, publicKey); }
     catch { throw new RuntimeError('vp_request_signature_invalid'); }
     await this.deps.audit.append({ timestamp: new Date(now).toISOString(), action: 'presentation_request_verify', outcome: 'allowed', identityRef: contextSnapshot.identityRef }).catch(() => {});
     return snapshot;
@@ -173,11 +176,32 @@ export async function assertSignerBinding(identity: Awaited<ReturnType<IdentityR
   const methodJwk = method?.publicKeyJwk;
   const jwkMatches = methodJwk?.x === publicJwk.x && methodJwk?.crv === publicJwk.crv
     && methodJwk?.kty === publicJwk.kty;
+  const signerMultikey = publicJwk.type === 'Multikey' && typeof publicJwk.publicKeyMultibase === 'string'
+    ? publicJwk.publicKeyMultibase
+    : publicJwk.kty === 'OKP' && publicJwk.crv === 'Ed25519' ? ed25519PublicKeyMultibase(publicJwk) : undefined;
   const multikeyMatches = method?.type === 'Multikey' && method.publicKeyJwk === undefined
-    && method.publicKeyMultibase === ed25519PublicKeyMultibase(publicJwk);
+    && method.publicKeyMultibase === signerMultikey;
   if (method?.controller !== identity.did
     || !identity.didDocument.authentication?.includes(signer.keyId)
     || (!jwkMatches && !multikeyMatches) || 'd' in publicJwk) throw new RuntimeError('identity_key_binding_mismatch');
+}
+
+export function selectIdentityKey(
+  identity: Awaited<ReturnType<IdentityRepository['get']>>,
+  purpose: 'presentation-request' | 'presentation',
+  cryptosuite?: 'eddsa-jcs-2022' | 'oan-sm2-sm3-jcs-2026' | 'mldsa44-jcs-2024',
+): {keyRef: string; verificationMethodId: string} {
+  if (cryptosuite === undefined) return {keyRef: identity.keyRef, verificationMethodId: identity.verificationMethodId};
+  const binding = identity.keyBindings?.find(value => value.cryptosuite === cryptosuite && value.purposes.includes(purpose));
+  if (!binding) {
+    const primary = identity.didDocument.verificationMethod?.find(method => method.id === identity.verificationMethodId);
+    if (cryptosuite === 'eddsa-jcs-2022' && primary?.publicKeyJwk?.kty === 'OKP'
+      && primary.publicKeyJwk.crv === 'Ed25519') {
+      return {keyRef: identity.keyRef, verificationMethodId: identity.verificationMethodId};
+    }
+    throw new RuntimeError('identity_key_binding_mismatch');
+  }
+  return {keyRef: binding.keyRef, verificationMethodId: binding.verificationMethodId};
 }
 
 function domainFor(did: string): string { return `urn:oan:vp:${did}`; }

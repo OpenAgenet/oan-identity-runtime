@@ -20,7 +20,7 @@ import type { AuditSink } from '../audit/index.js';
 import { RuntimeError } from '../errors.js';
 import { RuntimeCredentialStore } from '../credential-store/index.js';
 import { RuntimePresentationPolicy } from './policy.js';
-import { assertSignerBinding, PresentationRequestManager, requireSession } from './request-manager.js';
+import { assertSignerBinding, PresentationRequestManager, requireSession, selectIdentityKey } from './request-manager.js';
 import type {
   CredentialMetadata,
   HolderRelationshipVerifier,
@@ -50,6 +50,7 @@ export class PresentationBuilder {
   async create(input: {
     context: PresentationOperationContext;
     signedRequest: SignedPresentationRequest;
+    cryptosuite?: 'eddsa-jcs-2022' | 'oan-sm2-sm3-jcs-2026' | 'mldsa44-jcs-2024';
   }): Promise<{ presentation: Awaited<ReturnType<typeof signVerifiablePresentation>>; receipt: PresentationGenerationReceipt }> {
     const snapshot = structuredClone(input);
     const signedRequest = await this.deps.requests.verify(snapshot.context, snapshot.signedRequest);
@@ -104,14 +105,17 @@ export class PresentationBuilder {
       } catch { throw new RuntimeError('vp_consent_required'); }
       if (!approved) throw new RuntimeError('vp_consent_required');
     }
-    const signer = await this.deps.keys.resolve(identity.keyRef, 'presentation');
+    const keyBinding = selectIdentityKey(identity, 'presentation', snapshot.cryptosuite);
+    const signer = await this.deps.keys.resolve(keyBinding.keyRef, 'presentation');
+    if (signer.keyId !== keyBinding.verificationMethodId) throw new RuntimeError('identity_key_binding_mismatch');
     await assertSignerBinding(identity, signer);
     const createdAt = new Date(now).toISOString();
     const unsigned = await createUnsignedPresentationPayload({
       id: `urn:uuid:${randomUUID()}`, request, holder: identity.did,
       credentials: selected.map(item => item.presented), createdAt,
     });
-    if (new TextEncoder().encode(JSON.stringify(unsigned)).byteLength + 1024
+    const proofBudget = signer.algorithm === 'ML-DSA-44' ? 4096 : 1024;
+    if (new TextEncoder().encode(JSON.stringify(unsigned)).byteLength + proofBudget
       > (this.deps.maxPresentationBytes ?? RUNTIME_MAX_PRESENTATION_BYTES)) throw new RuntimeError('vp_too_large');
     const presentation = await signVerifiablePresentation({ presentation: unsigned, request, created: createdAt, signer });
     const receipt: PresentationGenerationReceipt = {

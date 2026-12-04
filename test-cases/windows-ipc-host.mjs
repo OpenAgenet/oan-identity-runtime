@@ -6,7 +6,7 @@ import { createAuthenticatedRuntimeIpc, listenAuthenticatedRuntimeIpc } from '..
 
 const [endpoint, token, callerId, tenantId] = process.argv.slice(2);
 if (!endpoint || !token || !callerId) throw new Error('fixture_configuration_invalid');
-const contractDigest = 'sha256:4ff5daca7315651ee433ddad62934a6188d7080b040d0e2317b80015b3e966c7';
+const contractDigest = 'sha256:424436c0ad8aa0a5aa0f536e395d5c13a962e82148bad4c76599c4a1b424050b';
 const server = createAuthenticatedRuntimeIpc({
   token, callerId, tenantId: tenantId === '-' ? undefined : tenantId,
   verify: async ({ audience, requestId, payloadDigest, callbackDid }) => ({
@@ -41,6 +41,7 @@ const server = createAuthenticatedRuntimeIpc({
       governance: { state: 'active', freshness: 'current' },
       credentials: [{
         type: 'AgentCredential', issuer: context.verifier, subject: presentation.holder,
+        cryptosuite: 'eddsa-jcs-2022', verificationMethod: `${context.verifier}#key-1`,
         signature: 'valid', status: 'active', issuerAuthorization: 'valid', claimsPolicy: 'satisfied',
       }],
       effectiveClaims: { subjectDid: presentation.holder, credentialTypes: ['AgentCredential'] },
