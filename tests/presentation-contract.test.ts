@@ -35,10 +35,7 @@ test('frozen Context, Schema and Runtime contract digests cannot drift independe
     const path = files.get(entry.url);
     assert.ok(path, `unexpected contract Schema URL: ${entry.url}`);
     const bytes = readFileSync(resolve(common, path));
-    const digestInput = entry.url.includes('/schemas/credentials/')
-      || entry.url.includes('/schemas/infrastructure-admission/')
-      ? canonicalJson(JSON.parse(bytes.toString('utf8')))
-      : bytes;
+    const digestInput = canonicalJson(JSON.parse(bytes.toString('utf8')));
     assert.equal(entry?.digest, `sha256:${createHash('sha256').update(digestInput).digest('hex')}`);
   }
   assert.equal(PRESENTATION_CONTRACT_DIGEST, `sha256:${createHash('sha256')

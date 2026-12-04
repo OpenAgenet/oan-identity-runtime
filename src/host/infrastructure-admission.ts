@@ -21,6 +21,7 @@ import { SqlitePresentationStateStore } from '../presentation/sqlite-state.js';
 import { createPresentationHandler } from '../presentation/host-factory.js';
 import { OanTrustCredentialVerifier } from '../presentation/oan-trust.js';
 import type { CredentialVerificationEvidence, InfrastructureAdmissionClaims } from '../presentation/types.js';
+import { loadMldsa44RuntimeKey } from './mldsa44-key-file.js';
 
 type Role = 'root' | 'registrar' | 'discovery' | 'vc_issuer';
 type DidDocument = Parameters<typeof verifyVerifiableCredentialWithDidDocument>[1];
@@ -55,6 +56,7 @@ interface HostConfig {
   tenantId: string;
   maxIndexerAgeMs?: number;
   requireRevocationCheck?: boolean;
+  mldsa44KeyPath?: string;
 }
 
 const configPath = process.argv[2];
@@ -74,6 +76,9 @@ if (config.role !== 'root' && !peers.some(peer => peer.identity.did === rootIden
 }
 
 const identityRef = config.role;
+const mldsa44Key = config.mldsa44KeyPath
+  ? await loadMldsa44RuntimeKey(config.mldsa44KeyPath, identity.didDocument)
+  : undefined;
 const catalog = new IdentityCatalog();
 await catalog.add({
   id: identityRef,
@@ -82,17 +87,45 @@ await catalog.add({
   status: 'registered',
   verificationMethodId: multikeyMethod(identity),
   keyRef: `${identityRef}-key`,
+  keyBindings: [{
+    cryptosuite: 'eddsa-jcs-2022',
+    keyRef: `${identityRef}-key`,
+    verificationMethodId: multikeyMethod(identity),
+    purposes: ['presentation-request', 'presentation'],
+  }, ...(mldsa44Key ? [{
+    cryptosuite: 'mldsa44-jcs-2024' as const,
+    keyRef: `${identityRef}-key-mldsa44`,
+    verificationMethodId: mldsa44Key.verificationMethodId,
+    purposes: ['presentation-request' as const, 'presentation' as const],
+  }] : [])],
   didDocument: identity.didDocument,
   evidenceRefs: [],
 });
 const keyProvider = new MemoryKeyProvider();
 await keyProvider.importJwk(`${identityRef}-key`, multikeyMethod(identity), identity.privateKeyJwk);
+if (mldsa44Key) {
+  try {
+    await keyProvider.importMldsa44Seed(
+      `${identityRef}-key-mldsa44`,
+      mldsa44Key.verificationMethodId,
+      mldsa44Key.seed,
+      mldsa44Key.publicKeyMultibase,
+    );
+  } finally {
+    mldsa44Key.seed.fill(0);
+  }
+}
 const keys = new KeyProviderRegistry([keyProvider], [{
   id: `${identityRef}-key`,
   providerId: keyProvider.id,
   providerKeyId: `${identityRef}-key`,
   purposes: ['presentation-request', 'presentation'],
-}]);
+}, ...(mldsa44Key ? [{
+  id: `${identityRef}-key-mldsa44`,
+  providerId: keyProvider.id,
+  providerKeyId: `${identityRef}-key-mldsa44`,
+  purposes: ['presentation-request' as const, 'presentation' as const],
+}] : [])]);
 const sessions = {
   async requireAuthenticated(id: string, localDid: string, peerDid: string) {
     if (localDid !== identity.did || !peers.some(peer => peer.identity.did === peerDid)) {
@@ -156,7 +189,14 @@ const trustVerifier = new OanTrustCredentialVerifier(baseCredentialVerifier, {
 });
 const resolveKey = async (did: string, verificationMethod: string) => {
   const source = [identity, rootIdentity, ...peers.map(peer => peer.identity)].find(value => value.did === did);
-  if (!source || verificationMethod !== multikeyMethod(source)) throw new Error('key_unknown');
+  if (!source) throw new Error('key_unknown');
+  const method = source.didDocument.verificationMethod?.find(entry => entry.id === verificationMethod);
+  if (!method) throw new Error('key_unknown');
+  if (method.type === 'Multikey' && typeof method.publicKeyMultibase === 'string'
+    && method.publicKeyMultibase.startsWith('u')) {
+    return { type: 'Multikey', publicKeyMultibase: method.publicKeyMultibase };
+  }
+  if (verificationMethod !== multikeyMethod(source)) throw new Error('key_unknown');
   return publicJwk(source);
 };
 const state = new SqlitePresentationStateStore(config.statePath, createHash('sha256').update(config.token).digest());
@@ -182,6 +222,7 @@ const handler = await createPresentationHandler({
   trustedHostCallers: [config.callerId],
   trustedHostBindings: [{ callerId: config.callerId, tenantId: config.tenantId, identityRefs: [identityRef] }],
   selfCheckIdentityRefs: [identityRef],
+  cryptosuites: ['eddsa-jcs-2022', ...(mldsa44Key ? ['mldsa44-jcs-2024' as const] : [])],
   dependencies: {
     catalog,
     keys,
@@ -273,7 +314,8 @@ function validateConfig(value: HostConfig): void {
     || !value.socketPath || !value.statePath || !value.rootBaseUrl || !value.registrarBaseUrl
     || !value.trustIndexerBaseUrl || !value.callerId || !value.tenantId
     || typeof value.token !== 'string' || value.token.length < 32
-    || value.requireRevocationCheck !== undefined && typeof value.requireRevocationCheck !== 'boolean') {
+    || value.requireRevocationCheck !== undefined && typeof value.requireRevocationCheck !== 'boolean'
+    || value.mldsa44KeyPath !== undefined && (typeof value.mldsa44KeyPath !== 'string' || !value.mldsa44KeyPath)) {
     throw new Error('runtime_host_config_invalid');
   }
 }

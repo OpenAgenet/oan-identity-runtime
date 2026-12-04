@@ -47,19 +47,19 @@ export const PRESENTATION_CONTRACT = Object.freeze({
     },
     {
       url: 'https://www.openagenet.xyz/schemas/vp/presentation-request',
-      digest: 'sha256:33836568a7ca250cc9f3df78ce9a77f768c2f6c34ddcc302ebec44015b46daaf',
+      digest: 'sha256:75afdaf65b42e82e94da0efb4c716caef701c8c916401eb1327ff44438fc390c',
     },
     {
       url: 'https://www.openagenet.xyz/schemas/vp/signed-presentation-request',
-      digest: 'sha256:c3721ef42ded35f501128a1200045f126bcd772b1b48dd35fbc2bdd7521d36c5',
+      digest: 'sha256:8c7121d0108d74325284c8d1788879b1ad0e888f61474f4996e138815ee6063c',
     },
     {
       url: 'https://www.openagenet.xyz/schemas/verifiable-presentation.json',
-      digest: 'sha256:617e211353d46a232c6acafbc7d7abd6512b935752a1442436d383933b3dc3ab',
+      digest: 'sha256:d9484eb086c81150fbc29d19db5f048c9b4f6be2ca2f381167a535d9c336d8f7',
     },
     {
       url: 'https://www.openagenet.xyz/schemas/verification-result.json',
-      digest: 'sha256:48281391bd63c74e813c2ca80565a94a5c2e44e4ff9b2a29bd74328fd0aed287',
+      digest: 'sha256:9ef2e549483ac56cc020839a48ade522037c7985bd3f5f2819eddd92cdbd2b2c',
     },
   ]),
   mediaTypes: Object.freeze(['application/vc', 'application/vp'] as const),

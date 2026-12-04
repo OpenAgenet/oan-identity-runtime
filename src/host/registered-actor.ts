@@ -5,7 +5,8 @@
 import { readFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
-import { verifyIdentityEvidence, verifyPinnedRootPackage, canonicalJson, ed25519PublicKeyMultibase, type OanSigner } from '@openagenet/oan-sdk-ts';
+import { verifyIdentityEvidence, verifyPinnedRootPackage, canonicalJson, createMldsa44OanSigner,
+  ed25519PublicKeyMultibase, type OanSigner } from '@openagenet/oan-sdk-ts';
 import { EncryptedKeyProvider } from '../key-provider/encrypted.js';
 import { SqliteBlobStore } from '../store/sqlite.js';
 import { SqliteReplayStore } from '../session/index.js';
@@ -16,13 +17,14 @@ import { PinnedRootEvidenceVerifier } from '../evidence/pinned-root.js';
 import { MemoryAuditSink } from '../audit/index.js';
 import { RuntimeHostVerifier, type RuntimeHostSessionProof } from './runtime-host.js';
 import { IdentityRuntime } from '../runtime.js';
+import type { IdentityRecord, IdentityRepository } from '../catalog/index.js';
 import { PolicyEngine, type PolicyRule } from '../policy/index.js';
 import { snapshotRequestScope, requireNativeHttpBinding } from './request-context.js';
 import { SqlitePresentationStateStore } from '../presentation/sqlite-state.js';
 import { createPresentationHandler, type PresentationHandler } from '../presentation/host-factory.js';
 import { RuntimePresentationPolicy, type PresentationPolicyRule } from '../presentation/policy.js';
 import type { CredentialVerificationEvidence } from '../presentation/types.js';
-import type { IdentityVerificationReport } from '@openagenet/oan-sdk-ts/protocol-types';
+import { decodeMldsa44PublicKeyMultibase, type IdentityVerificationReport } from '@openagenet/oan-sdk-ts/protocol-types';
 
 type RegistrationCredentialLiveStatus = 'active' | 'revoked' | 'expired' | 'unknown';
 
@@ -88,6 +90,7 @@ export async function openRegisteredActor(config: {
   callerId?: string;
   policyRules?: readonly PolicyRule[];
   credentialStatusFetch?: typeof fetch;
+  presentationMldsa44Seed?: Uint8Array;
 }) {
   config = { ...config };
   const policyConfig = registeredActorPolicy(config), caller = policyConfig.caller;
@@ -115,16 +118,75 @@ export async function openRegisteredActor(config: {
   if (record.did !== document.id) throw new Error('runtime_actor_did_mismatch');
   const signer: OanSigner = await keys.getSigner(record.keyRef);
   const signerPublicKey = await signer.publicKey();
-  const presentationMethod = document.verificationMethod?.find((method: any) =>
-    method.type === 'Multikey' && method.controller === record.did && method.publicKeyJwk === undefined
-    && method.publicKeyMultibase === ed25519PublicKeyMultibase(signerPublicKey)
-    && document.assertionMethod?.includes(method.id));
-  if (!presentationMethod) throw new Error('runtime_actor_multikey_missing');
-  const presentationSigner: OanSigner = {
-    algorithm: signer.algorithm,
-    keyId: presentationMethod.id,
-    publicKey: () => signer.publicKey(),
-    signPreparedInput: input => signer.signPreparedInput(input),
+  const requestedMldsa44 = config.presentationMldsa44Seed !== undefined;
+  let presentationMldsa44Seed: Uint8Array | undefined;
+  let presentationMldsa44PublicKey: string | undefined;
+  if (config.presentationMldsa44Seed) {
+    presentationMldsa44Seed = new Uint8Array(config.presentationMldsa44Seed);
+    config.presentationMldsa44Seed.fill(0);
+    try {
+      const probe = await createMldsa44OanSigner(`${record.did}#mldsa44-probe`, {
+        async loadSeed() { return new Uint8Array(presentationMldsa44Seed!); },
+      });
+      presentationMldsa44PublicKey = String((await probe.publicKey()).publicKeyMultibase);
+    } catch (error) {
+      presentationMldsa44Seed.fill(0);
+      throw error;
+    }
+  }
+  let presentationMethod;
+  try {
+    presentationMethod = selectRegisteredActorPresentationMethod(
+      document,
+      record.did,
+      requestedMldsa44 ? presentationMldsa44PublicKey! : ed25519PublicKeyMultibase(signerPublicKey),
+    );
+  } catch (error) {
+    presentationMldsa44Seed?.fill(0);
+    throw error;
+  }
+  const presentationKeyRef = requestedMldsa44 ? `${record.keyRef}-mldsa44` : record.keyRef;
+  let presentationSigner: OanSigner;
+  if (requestedMldsa44) {
+    try {
+      const existing = await keys.readRecord<{algorithm?: string}>(presentationKeyRef);
+      if (!existing) {
+        await keys.importMldsa44Seed(
+          presentationKeyRef,
+          presentationMethod.id,
+          presentationMldsa44Seed!,
+          presentationMethod.publicKeyMultibase,
+        );
+      }
+    } finally {
+      presentationMldsa44Seed!.fill(0);
+    }
+    presentationSigner = await keys.getSigner(presentationKeyRef);
+    const publicKey = await presentationSigner.publicKey();
+    if (presentationSigner.algorithm !== 'ML-DSA-44'
+      || publicKey.publicKeyMultibase !== presentationMethod.publicKeyMultibase) {
+      throw new Error('identity_key_binding_mismatch');
+    }
+  } else {
+    presentationSigner = {
+      algorithm: signer.algorithm,
+      keyId: presentationMethod.id,
+      publicKey: () => signer.publicKey(),
+      signPreparedInput: input => signer.signPreparedInput(input),
+    };
+  }
+  const presentationIdentity = bindRegisteredActorPresentationIdentity(record, presentationMethod.id,
+    requestedMldsa44 ? 'mldsa44-jcs-2024' : 'eddsa-jcs-2022', presentationKeyRef);
+  const presentationCatalog: IdentityRepository = {
+    async get(id) {
+      if (id === presentationIdentity.id) return structuredClone(presentationIdentity);
+      return vault.get(id);
+    },
+    async list() {
+      return (await vault.list()).map(identity => identity.id === presentationIdentity.id
+        ? structuredClone(presentationIdentity)
+        : identity);
+    },
   };
   // Reopening a vault must validate current public evidence and key bindings,
   // rather than inheriting the previous process's import verdict.
@@ -200,15 +262,23 @@ export async function openRegisteredActor(config: {
         const peerDocument = did === record.did ? document : (await config.resolvePackage(did)).didDocument;
         const method = peerDocument?.verificationMethod?.find((entry: any) => entry.id === verificationMethod);
         if (!method || method.type !== 'Multikey' || method.controller !== did || method.publicKeyJwk !== undefined
-          || !peerDocument.assertionMethod?.includes(verificationMethod)
-          || method.publicKeyMultibase !== ed25519PublicKeyMultibase(peer.publicKeyJwk as Record<string, unknown>)) {
+          || !peerDocument.authentication?.includes(verificationMethod)
+          || !peerDocument.assertionMethod?.includes(verificationMethod)) {
+          throw new Error('vp_holder_key_version_unknown');
+        }
+        if (typeof method.publicKeyMultibase === 'string' && method.publicKeyMultibase.startsWith('u')) {
+          decodeMldsa44PublicKeyMultibase(method.publicKeyMultibase);
+          return { type: 'Multikey', publicKeyMultibase: method.publicKeyMultibase };
+        }
+        if (method.publicKeyMultibase !== ed25519PublicKeyMultibase(peer.publicKeyJwk as Record<string, unknown>)) {
           throw new Error('vp_holder_key_version_unknown');
         }
         return structuredClone(peer.publicKeyJwk) as Record<string, unknown>;
       };
       presentationHandler = await createPresentationHandler({ factoryVersion: '1', trustedHostCallers: [...options.callerIds],
+        cryptosuites: [requestedMldsa44 ? 'mldsa44-jcs-2024' : 'eddsa-jcs-2022'],
         selfCheckIdentityRefs: [config.identityRef], trustedHostBindings: options.callerIds.map(callerId => ({ callerId, tenantId: caller.tenantId, identityRefs: [config.identityRef] })),
-        dependencies: { catalog: vault, keys: { resolve: async () => presentationSigner }, sessions: host, state: presentationState,
+        dependencies: { catalog: presentationCatalog, keys: { resolve: async () => presentationSigner }, sessions: host, state: presentationState,
           credentialVerifier, trustAdapter: { wrap: base => base },
           holderKeys: { resolve: input => resolvePresentationKey(input.holder, input.verificationMethod) },
           requestKeys: { resolve: input => resolvePresentationKey(input.verifier, input.verificationMethod) },
@@ -223,6 +293,46 @@ export async function openRegisteredActor(config: {
     close() { presentationState?.close(); keys.lock(); replay.close(); store.close(); },
   };
   } catch (error) { keys.lock(); store.close(); throw error; }
+}
+
+export function bindRegisteredActorPresentationIdentity(
+  record: IdentityRecord,
+  verificationMethodId: string,
+  cryptosuite: 'eddsa-jcs-2022' | 'mldsa44-jcs-2024' = 'eddsa-jcs-2022',
+  keyRef = record.keyRef,
+): IdentityRecord {
+  const method = record.didDocument.verificationMethod?.find(value => value.id === verificationMethodId);
+  if (!method || method.controller !== record.did || method.type !== 'Multikey'
+    || !record.didDocument.authentication?.includes(verificationMethodId)
+    || !record.didDocument.assertionMethod?.includes(verificationMethodId)) {
+    throw new Error('runtime_actor_presentation_key_binding_invalid');
+  }
+  return {
+    ...structuredClone(record),
+    verificationMethodId,
+    keyBindings: [{
+      cryptosuite,
+      keyRef,
+      verificationMethodId,
+      purposes: ['presentation-request', 'presentation'],
+    }],
+  };
+}
+
+export function selectRegisteredActorPresentationMethod(
+  document: IdentityRecord['didDocument'],
+  did: string,
+  publicKeyMultibase: string,
+) {
+  const method = document.verificationMethod?.find(value =>
+    value.type === 'Multikey'
+    && value.controller === did
+    && value.publicKeyJwk === undefined
+    && value.publicKeyMultibase === publicKeyMultibase
+    && document.authentication?.includes(value.id)
+    && document.assertionMethod?.includes(value.id));
+  if (!method) throw new Error('runtime_actor_multikey_missing');
+  return method;
 }
 
 export async function resolveRegistrationCredentialLiveStatus(credential: Readonly<Record<string, unknown>>, input: {
