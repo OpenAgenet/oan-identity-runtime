@@ -22,6 +22,39 @@ test('production admission host loads a bound ML-DSA-44 key file', async () => {
   const loaded = await loadMldsa44RuntimeKey(path, document(String(publicKey.publicKeyMultibase)));
   assert.equal(loaded.verificationMethodId, method);
   assert.deepEqual(loaded.seed, seed);
+  loaded.seed.fill(0);
+});
+
+test('production admission host returns an isolated seed copy after public-key binding succeeds', async () => {
+  const seed = new Uint8Array(32).fill(45);
+  const signer = await createMldsa44OanSigner(method, { async loadSeed() { return seed; } });
+  const publicKey = String((await signer.publicKey()).publicKeyMultibase);
+  const path = keyFile({ seed, publicKeyMultibase: publicKey });
+
+  const first = await loadMldsa44RuntimeKey(path, document(publicKey));
+  first.seed.fill(0);
+  const second = await loadMldsa44RuntimeKey(path, document(publicKey));
+
+  assert.deepEqual(second.seed, seed);
+  assert.notStrictEqual(first.seed, second.seed);
+  second.seed.fill(0);
+});
+
+test('production admission host rejects a seed whose derived public key does not match without exposing key material', async () => {
+  const declaredSeed = new Uint8Array(32).fill(46);
+  const mismatchedSeed = new Uint8Array(32).fill(47);
+  const signer = await createMldsa44OanSigner(method, { async loadSeed() { return declaredSeed; } });
+  const publicKey = String((await signer.publicKey()).publicKeyMultibase);
+  const encodedMismatchedSeed = Buffer.from(mismatchedSeed).toString('base64url');
+  const path = keyFile({ seed: mismatchedSeed, publicKeyMultibase: publicKey });
+
+  await assert.rejects(loadMldsa44RuntimeKey(path, document(publicKey)), (error: unknown) => {
+    const diagnostic = String(error);
+    assert.match(diagnostic, /runtime_host_mldsa44_key_binding_invalid/);
+    assert.doesNotMatch(diagnostic, new RegExp(encodedMismatchedSeed));
+    assert.doesNotMatch(diagnostic, new RegExp(publicKey));
+    return true;
+  });
 });
 
 test('production admission host rejects malformed, mismatched and unauthorized ML-DSA-44 keys', async () => {
