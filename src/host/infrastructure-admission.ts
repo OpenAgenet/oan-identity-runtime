@@ -22,6 +22,7 @@ import { createPresentationHandler } from '../presentation/host-factory.js';
 import { OanTrustCredentialVerifier } from '../presentation/oan-trust.js';
 import type { CredentialVerificationEvidence, InfrastructureAdmissionClaims } from '../presentation/types.js';
 import { loadMldsa44RuntimeKey } from './mldsa44-key-file.js';
+import { publicEd25519Jwk, selectEd25519PresentationMethod } from './identity-key-selection.js';
 
 type Role = 'root' | 'registrar' | 'discovery' | 'vc_issuer';
 type DidDocument = Parameters<typeof verifyVerifiableCredentialWithDidDocument>[1];
@@ -76,6 +77,7 @@ if (config.role !== 'root' && !peers.some(peer => peer.identity.did === rootIden
 }
 
 const identityRef = config.role;
+const primaryVerificationMethod = selectEd25519PresentationMethod(identity);
 const mldsa44Key = config.mldsa44KeyPath
   ? await loadMldsa44RuntimeKey(config.mldsa44KeyPath, identity.didDocument)
   : undefined;
@@ -85,12 +87,12 @@ await catalog.add({
   did: identity.did,
   kind: 'resource',
   status: 'registered',
-  verificationMethodId: multikeyMethod(identity),
+  verificationMethodId: primaryVerificationMethod,
   keyRef: `${identityRef}-key`,
   keyBindings: [{
     cryptosuite: 'eddsa-jcs-2022',
     keyRef: `${identityRef}-key`,
-    verificationMethodId: multikeyMethod(identity),
+    verificationMethodId: primaryVerificationMethod,
     purposes: ['presentation-request', 'presentation'],
   }, ...(mldsa44Key ? [{
     cryptosuite: 'mldsa44-jcs-2024' as const,
@@ -102,7 +104,7 @@ await catalog.add({
   evidenceRefs: [],
 });
 const keyProvider = new MemoryKeyProvider();
-await keyProvider.importJwk(`${identityRef}-key`, multikeyMethod(identity), identity.privateKeyJwk);
+await keyProvider.importJwk(`${identityRef}-key`, primaryVerificationMethod, identity.privateKeyJwk);
 if (mldsa44Key) {
   try {
     await keyProvider.importMldsa44Seed(
@@ -196,8 +198,8 @@ const resolveKey = async (did: string, verificationMethod: string) => {
     && method.publicKeyMultibase.startsWith('u')) {
     return { type: 'Multikey', publicKeyMultibase: method.publicKeyMultibase };
   }
-  if (verificationMethod !== multikeyMethod(source)) throw new Error('key_unknown');
-  return publicJwk(source);
+  if (verificationMethod !== selectEd25519PresentationMethod(source)) throw new Error('key_unknown');
+  return publicEd25519Jwk(source.privateKeyJwk);
 };
 const state = new SqlitePresentationStateStore(config.statePath, createHash('sha256').update(config.token).digest());
 const policyPeers = config.role === 'root'
@@ -273,22 +275,8 @@ async function readIdentity(path: string): Promise<IdentityFile> {
   if (!value.did || !value.didDocument || value.didDocument.id !== value.did || !value.privateKeyJwk) {
     throw new Error('runtime_host_identity_invalid');
   }
-  multikeyMethod(value);
+  selectEd25519PresentationMethod(value);
   return value;
-}
-
-function multikeyMethod(value: IdentityFile): string {
-  const method = value.didDocument.verificationMethod?.find(entry =>
-    entry.type === 'Multikey' && entry.controller === value.did
-    && typeof entry.publicKeyMultibase === 'string' && entry.publicKeyJwk === undefined
-    && value.didDocument.assertionMethod?.includes(entry.id));
-  if (!method) throw new Error('runtime_host_multikey_missing');
-  return String(method.id);
-}
-
-function publicJwk(value: IdentityFile): Record<string, unknown> {
-  const { d: _private, ...publicKey } = value.privateKeyJwk;
-  return publicKey;
 }
 
 function infrastructureClaims(type: string, subject: Record<string, unknown>): InfrastructureAdmissionClaims | undefined {

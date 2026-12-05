@@ -33,7 +33,7 @@ const server = createAuthenticatedRuntimeIpc({
     const receiptId = `receipt-${frame.requestId}`;
     const result = {
       schemaVersion: '1', contractDigest, decision: 'allow', receiptId,
-      requestId: input.presentationRequestId, holder: presentation.holder,
+      requestId: input.presentationRequestId, cryptosuite: 'eddsa-jcs-2022', holder: presentation.holder,
       verifier: context.verifier, caller: caller.callerId, tenant: caller.tenantId ?? '',
       sessionId: context.sessionId, operation: context.operation,
       requestBindingDigest: context.requestBindingDigest,
