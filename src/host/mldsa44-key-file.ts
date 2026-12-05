@@ -69,18 +69,20 @@ export async function loadMldsa44RuntimeKey(
     seed.fill(0);
     throw new Error('runtime_host_mldsa44_key_binding_invalid');
   }
-  const exportedSeed = new Uint8Array(seed);
-  try {
-    const signer = await createMldsa44OanSigner(method.id, {
-      async loadSeed() { return new Uint8Array(seed); },
-    });
-    const publicKey = await signer.publicKey();
-    if (publicKey.publicKeyMultibase !== value.publicKeyMultibase) {
-      throw new Error('runtime_host_mldsa44_key_binding_invalid');
+  const exportedSeed = await (async () => {
+    try {
+      const signer = await createMldsa44OanSigner(method.id, {
+        async loadSeed() { return new Uint8Array(seed); },
+      });
+      const publicKey = await signer.publicKey();
+      if (publicKey.publicKeyMultibase !== value.publicKeyMultibase) {
+        throw new Error('runtime_host_mldsa44_key_binding_invalid');
+      }
+      return new Uint8Array(seed);
+    } finally {
+      seed.fill(0);
     }
-  } finally {
-    seed.fill(0);
-  }
+  })();
   return {
     verificationMethodId: method.id,
     seed: exportedSeed,
